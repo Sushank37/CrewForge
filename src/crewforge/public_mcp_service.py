@@ -726,10 +726,17 @@ class PublicJobManager:
                 db = Database(self.db_path)
                 async with self._ensure_db_init_lock():
                     await db.initialize()
-                authority = UnifiedBudgetAuthority(
-                    settings=self.settings,
-                    migrate_default_dbs=False,
-                )
+                # An uninterruptible filesystem call must not block the MCP event loop.
+                try:
+                    async with asyncio.timeout(min(5.0, self.settings.run_deadline_seconds)):
+                        authority = await asyncio.to_thread(
+                            UnifiedBudgetAuthority, settings=self.settings,
+                            migrate_default_dbs=False,
+                        )
+                except TimeoutError as exc:
+                    raise RuntimeError(
+                        "Budget storage initialization timed out before dispatch."
+                    ) from exc
                 budget = BudgetManager(db, self.settings, authority=authority)
                 provider = self._build_provider()
 

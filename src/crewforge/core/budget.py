@@ -10,9 +10,11 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import math
 import sqlite3
 import threading
+import time
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -23,6 +25,13 @@ from pydantic import BaseModel, Field
 from crewforge.config import CrewForgeSettings, ModelPricing, sanitize_error_message
 from crewforge.schemas import UsageMetrics
 from crewforge.storage.database import BudgetConstraintError, Database
+
+logger = logging.getLogger(__name__)
+_RESERVATION_WAIT_SECONDS = 5.0
+
+
+class ReservationTimeoutError(TimeoutError):
+    """A local reservation step exceeded its I/O budget."""
 
 
 class BudgetError(Exception):
@@ -49,6 +58,7 @@ class BudgetReservation(BaseModel):
     estimated_input_tokens: int = Field(ge=0)
     max_output_tokens: int = Field(ge=1)
     call_units: int = Field(default=1, ge=1)
+    timing_ms: dict[str, float] = Field(default_factory=dict)
     allocation_category: str = Field(default="general")
     created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
 
@@ -96,11 +106,13 @@ class UnifiedBudgetAuthority:
             return cls._instances[path_str]
 
     def _initialize_sync(self) -> None:
+        started = time.monotonic()
         with self._db_lock:
             if str(self.authority_path) != ":memory:":
                 self.authority_path.parent.mkdir(parents=True, exist_ok=True)
             conn = sqlite3.connect(str(self.authority_path))
             conn.row_factory = sqlite3.Row
+            connected = time.monotonic()
             conn.execute("PRAGMA journal_mode = WAL;")
             conn.execute(
                 """
@@ -127,6 +139,7 @@ class UnifiedBudgetAuthority:
                 ON canonical_budget_ledger(status, provider, allocation_category);
                 """
             )
+            schema_ready = time.monotonic()
             # Reconcile historical reservations only from explicitly supplied sources
             # or when running against the canonical production authority path.
             if self._source_dbs is not None:
@@ -201,8 +214,15 @@ class UnifiedBudgetAuthority:
                         src_conn.close()
                     except Exception:
                         pass
+            migration_finished = time.monotonic()
             conn.commit()
             conn.close()
+            logger.info(
+                "Canonical budget SQLite initialization ms: connect %.1f, WAL/schema %.1f, "
+                "migration %.1f, commit/close %.1f",
+                (connected-started)*1000, (schema_ready-connected)*1000,
+                (migration_finished-schema_ready)*1000, (time.monotonic()-migration_finished)*1000,
+            )
 
     def reserve_sync(
         self,
@@ -215,14 +235,31 @@ class UnifiedBudgetAuthority:
         estimated_cost_usd: float,
         call_units: int = 1,
         allocation_category: str = "general",
+        deadline: float | None = None,
+        timing: dict[str, float] | None = None,
     ) -> None:
         """Atomically enforce protected reserve and allocation caps in canonical ledger."""
         now = datetime.now(UTC).isoformat()
+        phase = time.monotonic()
         with self._db_lock:
-            conn = sqlite3.connect(str(self.authority_path))
+            if timing is not None:
+                timing["canonical_mutex"] = (time.monotonic() - phase) * 1000
+            remaining = deadline - time.monotonic() if deadline is not None else 5.0
+            if remaining <= 0:
+                raise ReservationTimeoutError("Canonical reservation expired before connection.")
+            phase = time.monotonic()
+            conn = sqlite3.connect(str(self.authority_path), timeout=remaining)
+            if timing is not None:
+                timing["canonical_connect"] = (time.monotonic() - phase) * 1000
             conn.row_factory = sqlite3.Row
             try:
+                phase = time.monotonic()
                 conn.execute("BEGIN IMMEDIATE;")
+                if timing is not None:
+                    timing["canonical_begin"] = (time.monotonic() - phase) * 1000
+                if deadline is not None and time.monotonic() >= deadline:
+                    raise ReservationTimeoutError("Canonical reservation expired after BEGIN.")
+                phase = time.monotonic()
                 if is_paid_provider:
                     # 1. Global protected reserve check ($6.10 - $4.00 = $2.10 spendable ceiling)
                     max_spendable = max(
@@ -332,7 +369,14 @@ class UnifiedBudgetAuthority:
                         now,
                     ),
                 )
+                if timing is not None:
+                    timing["canonical_check_and_insert"] = (time.monotonic() - phase) * 1000
+                if deadline is not None and time.monotonic() >= deadline:
+                    raise ReservationTimeoutError("Canonical reservation expired before COMMIT.")
+                phase = time.monotonic()
                 conn.commit()
+                if timing is not None:
+                    timing["canonical_commit"] = (time.monotonic() - phase) * 1000
             finally:
                 conn.close()
 
@@ -461,6 +505,8 @@ class UnifiedBudgetAuthority:
         estimated_cost_usd: float,
         call_units: int = 1,
         allocation_category: str = "general",
+        deadline: float | None = None,
+        timing: dict[str, float] | None = None,
     ) -> None:
         await asyncio.to_thread(
             self.reserve_sync,
@@ -471,7 +517,7 @@ class UnifiedBudgetAuthority:
             is_paid_provider=is_paid_provider,
             estimated_cost_usd=estimated_cost_usd,
             call_units=call_units,
-            allocation_category=allocation_category,
+            allocation_category=allocation_category, deadline=deadline, timing=timing,
         )
 
     async def reconcile(
@@ -599,6 +645,7 @@ class BudgetManager:
         max_output_tokens: int | None = None,
         call_units: int = 1,
         allocation_category: str = "general",
+        run_deadline_monotonic: float | None = None,
     ) -> BudgetReservation:
         """Atomically check run/cumulative caps and persist a single-attempt reservation."""
         if is_paid_provider and not self._settings.allow_paid_runs:
@@ -637,46 +684,58 @@ class BudgetManager:
             allocation_category=allocation_category,
         )
 
-        # 1. Authority-level check across all trace databases and protected reserve
-        if is_paid_provider:
-            try:
-                await self._authority.reserve(
-                    reservation_id=reservation.reservation_id,
-                    run_id=run_id,
-                    provider=provider,
-                    model=model,
-                    is_paid_provider=True,
-                    estimated_cost_usd=reserved_cost,
-                    call_units=call_units,
-                    allocation_category=allocation_category,
-                )
-            except BudgetConstraintError as exc:
-                raise BudgetExceededError(str(exc)) from exc
-
-        # 2. Local trace-level reservation
+        started = time.monotonic()
+        deadline = started + _RESERVATION_WAIT_SECONDS
+        if run_deadline_monotonic is not None:
+            deadline = min(deadline, run_deadline_monotonic)
+        timing: dict[str, float] = {}
+        phase = "canonical"
         try:
-            await self._db.reserve_budget(
-                reservation_id=reservation.reservation_id,
-                run_id=run_id,
-                provider=provider,
-                model=model,
-                estimated_cost_usd=reserved_cost,
-                max_model_calls_per_run=self._settings.max_model_calls_per_run,
-                max_cost_per_run_usd=self._settings.max_cost_per_run_usd,
-                max_cumulative_cost_usd=self._settings.max_cumulative_cost_usd,
-                call_units=call_units,
-            )
-        except BudgetConstraintError as exc:
-            if is_paid_provider:
-                await self._authority.reconcile(
+            async with asyncio.timeout(max(0.0, deadline - time.monotonic())):
+                if is_paid_provider:
+                    await self._authority.reserve(
+                        reservation_id=reservation.reservation_id,
+                        run_id=run_id, provider=provider, model=model, is_paid_provider=True,
+                        estimated_cost_usd=reserved_cost, call_units=call_units,
+                        allocation_category=allocation_category, deadline=deadline, timing=timing,
+                    )
+                phase = "trace"
+                await self._db.reserve_budget(
                     reservation_id=reservation.reservation_id,
-                    status="released",
-                    actual_cost_usd=0.0,
-                    notes="Rejected by run-local budget caps.",
+                    run_id=run_id, provider=provider, model=model,
+                    estimated_cost_usd=reserved_cost,
+                    max_model_calls_per_run=self._settings.max_model_calls_per_run,
+                    max_cost_per_run_usd=self._settings.max_cost_per_run_usd,
+                    max_cumulative_cost_usd=self._settings.max_cumulative_cost_usd,
+                    call_units=call_units, deadline=deadline, timing=timing,
                 )
+        except BudgetConstraintError as exc:
+            if phase == "trace" and is_paid_provider:
+                # This is a confirmed rejection. An ambiguous timeout is never released.
+                try:
+                    async with asyncio.timeout(max(0.0, deadline - time.monotonic())):
+                        await self._authority.reconcile(
+                            reservation_id=reservation.reservation_id, status="released",
+                            actual_cost_usd=0.0, notes="Rejected by run-local budget caps.",
+                        )
+                except (TimeoutError, sqlite3.Error):
+                    logger.warning("Retaining uncertain reservation %s", reservation.reservation_id)
             raise BudgetExceededError(str(exc)) from exc
-
-        return reservation
+        except (TimeoutError, sqlite3.Error) as exc:
+            # to_thread cannot interrupt a kernel write. A late commit stays reserved;
+            # raising here prevents dispatch and preserves the cost conservatively.
+            logger.warning(
+                "Budget reservation %s failed closed in %s after %.1f ms: %s",
+                reservation.reservation_id, phase, (time.monotonic() - started) * 1000,
+                type(exc).__name__,
+            )
+            raise BudgetExceededError(
+                f"Budget reservation {phase} I/O failed or timed out before model dispatch."
+            ) from exc
+        if time.monotonic() >= deadline:
+            logger.warning("Retaining late reservation %s", reservation.reservation_id)
+            raise BudgetExceededError("Budget reservation expired before model dispatch.")
+        return reservation.model_copy(update={"timing_ms": timing})
 
     async def reconcile_success(
         self,

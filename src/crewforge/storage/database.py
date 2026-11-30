@@ -6,6 +6,7 @@ import asyncio
 import json
 import sqlite3
 import threading
+import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
@@ -355,16 +356,47 @@ class Database:
         return self._conn
 
     @contextmanager
-    def _transaction(self, immediate: bool = False) -> Iterator[sqlite3.Connection]:
+    def _transaction(
+        self, immediate: bool = False, *, deadline: float | None = None,
+        timing: dict[str, float] | None = None,
+    ) -> Iterator[sqlite3.Connection]:
+        started = time.monotonic()
         with self._lock:
+            if timing is not None:
+                timing["trace_mutex"] = (time.monotonic() - started) * 1000
+            if deadline is not None and time.monotonic() >= deadline:
+                raise TimeoutError("Trace reservation expired before connection.")
+            started = time.monotonic()
             conn = self._get_connection()
-            conn.execute("BEGIN IMMEDIATE;" if immediate else "BEGIN;")
+            if timing is not None:
+                timing["trace_connect"] = (time.monotonic() - started) * 1000
+            old_busy = None
+            if deadline is not None:
+                remaining_ms = int(1000 * (deadline - time.monotonic()))
+                if remaining_ms <= 0:
+                    raise TimeoutError("Trace reservation expired before BEGIN.")
+                old_busy = conn.execute("PRAGMA busy_timeout;").fetchone()[0]
+                conn.execute(f"PRAGMA busy_timeout = {remaining_ms};")
             try:
-                yield conn
-                conn.execute("COMMIT;")
-            except Exception:
-                conn.execute("ROLLBACK;")
-                raise
+                started = time.monotonic()
+                conn.execute("BEGIN IMMEDIATE;" if immediate else "BEGIN;")
+                if timing is not None:
+                    timing["trace_begin"] = (time.monotonic() - started) * 1000
+                try:
+                    yield conn
+                    if deadline is not None and time.monotonic() >= deadline:
+                        raise TimeoutError("Trace reservation expired before COMMIT.")
+                    started = time.monotonic()
+                    conn.execute("COMMIT;")
+                    if timing is not None:
+                        timing["trace_commit"] = (time.monotonic() - started) * 1000
+                except Exception:
+                    if conn.in_transaction:
+                        conn.execute("ROLLBACK;")
+                    raise
+            finally:
+                if old_busy is not None:
+                    conn.execute(f"PRAGMA busy_timeout = {old_busy};")
 
     def initialize_sync(self) -> None:
         """Apply pending idempotent schema migrations safely."""
@@ -600,9 +632,11 @@ class Database:
         max_cost_per_run_usd: float,
         max_cumulative_cost_usd: float,
         call_units: int = 1,
+        deadline: float | None = None,
+        timing: dict[str, float] | None = None,
     ) -> dict[str, Any]:
         now = _utc_iso()
-        with self._transaction(immediate=True) as conn:
+        with self._transaction(immediate=True, deadline=deadline, timing=timing) as conn:
             run_row = conn.execute(
                 """
                 SELECT
@@ -701,6 +735,8 @@ class Database:
         max_cost_per_run_usd: float,
         max_cumulative_cost_usd: float,
         call_units: int = 1,
+        deadline: float | None = None,
+        timing: dict[str, float] | None = None,
     ) -> dict[str, Any]:
         """Atomically verify caps and create a budget reservation."""
         return await asyncio.to_thread(
@@ -713,7 +749,7 @@ class Database:
             max_model_calls_per_run=max_model_calls_per_run,
             max_cost_per_run_usd=max_cost_per_run_usd,
             max_cumulative_cost_usd=max_cumulative_cost_usd,
-            call_units=call_units,
+            call_units=call_units, deadline=deadline, timing=timing,
         )
 
     def _reconcile_budget_sync(
