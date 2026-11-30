@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import time
 from datetime import UTC, datetime
 from uuid import uuid4
@@ -12,6 +13,7 @@ from pydantic import BaseModel, Field, model_validator
 
 from crewforge.config import CrewForgeSettings, ProviderType, sanitize_error_message
 from crewforge.core.budget import BudgetError, BudgetExceededError, BudgetManager
+from crewforge.core.competitive import CompetitiveSolver, use_discrete_path
 from crewforge.core.executor import ModelExecutor, RunDeadlineExceededError
 from crewforge.core.retrieval import LocalDocumentRetriever, ReferenceDocument
 from crewforge.providers.base import ModelProvider, ProviderError, ProviderResponseError
@@ -46,6 +48,15 @@ BASELINE_SYSTEM_PROMPT = (
     "4. Ground factual statements strictly in the user prompt and any provided reference "
     "documents; identify genuine missing information directly without excessive abstention."
 )
+
+
+def is_critique_only(answer: str) -> bool:
+    """Conservatively recognize a critique that never presents a replacement answer."""
+    return bool(re.match(
+        r"\s*(?:the |this )?(?:draft|previous answer|answer) "
+        r"(?:is not a solution|does not (?:answer|solve)|only describes)",
+        answer, re.I,
+    ))
 
 
 class BaselineCritiqueOutput(BaseModel):
@@ -207,6 +218,44 @@ class BaselineRunner:
                     database=self._db, run_id=resolved_run_id, actor="baseline"
                 )
 
+            if self._settings.enable_v6_competitive_reasoning and use_discrete_path(
+                cleaned_prompt, self._settings.max_model_calls_per_run,
+            ):
+                outcome = await CompetitiveSolver(self._executor, self._db).solve(
+                    run_id=resolved_run_id, prompt=cleaned_prompt, evidence=ingested_evidence,
+                    deadline=time.monotonic() + max(
+                        0.0,
+                        self._settings.run_deadline_seconds - (time.perf_counter() - start_perf),
+                    ),
+                    independent=False, max_calls=self._settings.max_model_calls_per_run,
+                )
+                trace = await self._db.get_run_trace(resolved_run_id)
+                returned = [
+                    ev.payload["returned_model"] for ev in (trace.events if trace else [])
+                    if ev.event_type == "model_call_completed" and ev.payload.get("returned_model")
+                ]
+                result = RunResult(
+                    run_id=resolved_run_id, mode="baseline", baseline_mode="v6_single_agent",
+                    status=(
+                        RunStatus.COMPLETED if outcome.execution_completed else RunStatus.PARTIAL
+                    ),
+                    prompt=cleaned_prompt, provider=self._provider.provider_name,
+                    model=self._provider.model_name,
+                    returned_model=returned[-1] if returned else None, answer=outcome.answer,
+                    missing_information=outcome.unresolved,
+                    verification=VerificationSummary(
+                        execution_completed=outcome.execution_completed,
+                        answer_complete=outcome.complete,
+                        release_checks_executed=False,
+                        coverage_methodology="single_agent_model_self_check",
+                    ),
+                    usage=await self._db.aggregate_run_usage(resolved_run_id),
+                    latency_ms=(time.perf_counter() - start_perf) * 1000,
+                    created_at=created_at, completed_at=datetime.now(UTC),
+                )
+                await self._db.complete_run(result)
+                return result
+
             catalog = build_provenance_catalog(
                 original_prompt=cleaned_prompt,
                 verified_evidence=ingested_evidence,
@@ -225,6 +274,7 @@ class BaselineRunner:
                     f"{doc_excerpts}"
                 )
 
+            v6_unfinished = None
             truncation_recovered = False
             try:
                 response = await self._executor.execute_structured(
@@ -393,6 +443,31 @@ class BaselineRunner:
                             tool_summaries.append(tool_record_to_dict(rec))
                         pending_tool_incorporation = True
 
+                    if self._settings.enable_v6_competitive_reasoning:
+                        v6_unfinished = (
+                            not critique_out.is_fully_satisfied
+                            or bool(critique_out.unanswered_requirements)
+                            or bool(critique_out.arithmetic_issues)
+                            or bool(critique_out.computations)
+                        )
+                        if is_critique_only(critique_out.refined_answer):
+                            v6_unfinished = True
+                            await self._db.append_event(ExecutionEvent(
+                                run_id=resolved_run_id, actor="baseline",
+                                event_type="v6_baseline_draft_preserved",
+                                message="Preserved the draft after a critique-only refinement.",
+                                payload={
+                                    "draft": parsed.answer,
+                                    "rejected_candidate": critique_out.refined_answer,
+                                    "unanswered": critique_out.unanswered_requirements,
+                                },
+                            ))
+                            missing = list(dict.fromkeys([
+                                *parsed.missing_information, *critique_out.unanswered_requirements,
+                            ]))
+                            parsed = parsed.model_copy(update={"missing_information": missing})
+                            break
+
                     parsed = BaselineModelOutput(
                         answer=critique_out.refined_answer,
                         missing_information=critique_out.missing_information
@@ -502,6 +577,7 @@ class BaselineRunner:
                 baseline_mode=b_mode,
                 verification=VerificationSummary(
                     execution_completed=True,
+                    answer_complete=None if v6_unfinished is None else not v6_unfinished,
                     release_checks_executed=False,
                     content_released_safely=False,
                     honesty_gate_passed=False,

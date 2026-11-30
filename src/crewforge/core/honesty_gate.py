@@ -33,6 +33,7 @@ from crewforge.tools.arithmetic import (
     extract_numbers_from_text,
     make_tool_target,
 )
+from crewforge.tools.discrete import matches_search_record
 
 _APPROVED_VERIFICATION_STATES = frozenset(
     {
@@ -47,6 +48,13 @@ _ASSERTIVE_LAUNDERING_RE = re.compile(
     r"always|never fails|100%\s+safe|100%\s+effective)\b",
     re.IGNORECASE,
 )
+
+
+def _allocation_witnesses(text: str) -> set[tuple[int, ...]]:
+    return {
+        tuple(map(int, match.split(",")))
+        for match in re.findall(r"\(\s*((?:-?\d{1,12}\s*,\s*){1,15}-?\d{1,12})\s*\)", text)
+    }
 
 
 def _canonical_norm(text: str) -> str:
@@ -220,6 +228,20 @@ class HonestyGate:
             )
         }
 
+        def _has_verified_computation(claim: Claim) -> bool:
+            return any(
+                tid in current_calculations or (
+                    tool_owners.get(tid) == claim
+                    and (record := tool_by_id.get(tid)) is not None
+                    and all(
+                        eid in evidence_by_id and evidence_by_id[eid].verified_in_input
+                        for eid in claim.evidence_ids
+                    )
+                    and matches_search_record(record, claim)
+                )
+                for tid in claim.tool_execution_ids
+            )
+
         def _arithmetic_premises_current(claim: Claim) -> bool:
             """Check versioned premises, including arithmetic behind intermediate claims."""
             pending = [claim]
@@ -255,8 +277,9 @@ class HonestyGate:
                             or v.decision != ReviewDecision.APPROVE for v in reviews
                         ):
                             return False
-                    if premise.category == ClaimCategory.COMPUTATION and not any(
-                        tid in current_calculations for tid in premise.tool_execution_ids
+                    if (
+                        premise.category == ClaimCategory.COMPUTATION
+                        and not _has_verified_computation(premise)
                     ):
                         return False
                     pending.append(premise)
@@ -310,6 +333,17 @@ class HonestyGate:
                 return None, f"Claim '{cid}' v{cver} is stale pending re-review."
             if latest.status == ClaimStatus.REJECTED:
                 return None, f"Claim '{cid}' v{cver} was rejected."
+
+            witnesses = _allocation_witnesses(latest.statement)
+            if witnesses and latest.version > 1 and any(
+                old.claim_id == cid and old.version < latest.version
+                and bool(witnesses & _allocation_witnesses(old.statement)
+                         & _allocation_witnesses(v.rationale))
+                for old in all_claims for v in verdicts_by_key.get((cid, old.version), [])
+                if v.decision == ReviewDecision.REJECT
+                and re.search(r"\bviolates?\b", v.rationale, re.I)
+            ):
+                return None, f"Claim '{cid}' repeats a previously rejected allocation witness."
 
             for pref in latest.premise_refs:
                 p_latest = latest_by_id.get(pref.claim_id)
@@ -458,8 +492,9 @@ class HonestyGate:
                     return None, f"Claim '{cid}' v{cver} lacks an independent approval verdict."
                 if any(v.reviewer_id == latest.author_agent_id for v in c_verdicts):
                     return None, f"Claim '{cid}' v{cver} has an invalid self-review verdict."
-                if latest.category == ClaimCategory.COMPUTATION and not any(
-                    tid in current_calculations for tid in latest.tool_execution_ids
+                if (
+                    latest.category == ClaimCategory.COMPUTATION
+                    and not _has_verified_computation(latest)
                 ):
                     return (
                         None,

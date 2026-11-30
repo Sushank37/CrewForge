@@ -11,6 +11,7 @@ from uuid import uuid4
 from crewforge.config import CrewForgeSettings, sanitize_error_message
 from crewforge.core.budget import BudgetError, BudgetExceededError, BudgetManager
 from crewforge.core.claim_graph import ClaimDependencyGraph
+from crewforge.core.competitive import CompetitiveSolver, use_discrete_path
 from crewforge.core.executor import ModelExecutor, RunDeadlineExceededError
 from crewforge.core.ledger import ClaimLedger
 from crewforge.core.messaging import MessageBus
@@ -531,6 +532,43 @@ class NetworkRunner:
                 ingested_docs = await retriever.ingest_into_ledger(
                     database=self._db, run_id=resolved_run_id, actor="lead"
                 )
+
+            if self._settings.enable_v6_competitive_reasoning and use_discrete_path(
+                cleaned_prompt, self._settings.max_model_calls_per_run,
+            ):
+                outcome = await CompetitiveSolver(self._executor, self._db).solve(
+                    run_id=resolved_run_id, prompt=cleaned_prompt, evidence=ingested_docs,
+                    deadline=run_deadline_monotonic, independent=True,
+                    max_calls=self._settings.max_model_calls_per_run,
+                )
+                gate = outcome.gate
+                assert gate is not None and gate.gate_record is not None
+                trace = await self._db.get_run_trace(resolved_run_id)
+                returned = [
+                    e.payload.get("returned_model")
+                    for e in (trace.events if trace else [])
+                    if e.event_type == "model_call_completed" and e.payload.get("returned_model")
+                ]
+                result = RunResult(
+                    run_id=resolved_run_id, mode="network", prompt=cleaned_prompt,
+                    provider=self._provider.provider_name, model=self._provider.model_name,
+                    returned_model=returned[-1] if returned else None,
+                    status=RunStatus.COMPLETED if gate.gate_record.release_mode == "full"
+                    else RunStatus.PARTIAL,
+                    answer=gate.rendered_answer, conversational_answer=gate.conversational_answer,
+                    verification=gate.verification, referenced_claim_ids=gate.referenced_claim_ids,
+                    specialist_roles=outcome.roles, synthesis_mode="v6_locked_certificate",
+                    usage=await self._db.aggregate_run_usage(resolved_run_id),
+                    latency_ms=(time.perf_counter() - start_perf) * 1000,
+                    created_at=created_at, completed_at=datetime.now(UTC),
+                )
+                await self._db.complete_run(result)
+                await self._db.append_event(ExecutionEvent(
+                    run_id=resolved_run_id, actor="lead", event_type="run_completed",
+                    message=f"Bounded optimization ended with status={result.status.value}.",
+                    payload={"status": result.status.value, "answer_complete": outcome.complete},
+                ))
+                return result
 
             planner_prompt = cleaned_prompt
             if ingested_docs:

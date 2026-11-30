@@ -924,6 +924,12 @@ class PublicJobManager:
                 "release_mode": "unverified_baseline",
                 "note": "Single-agent baseline output is not independently verified.",
             }
+            if run_res.baseline_mode == "v6_single_agent" and run_res.verification:
+                verification_info.update({
+                    "execution_completed": run_res.verification.execution_completed,
+                    "answer_complete": run_res.verification.answer_complete,
+                    "coverage_methodology": run_res.verification.coverage_methodology,
+                })
         else:
             gate = trace.honesty_gate
             v_sum = run_res.verification

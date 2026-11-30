@@ -121,6 +121,7 @@ class CrewForgeSettings(BaseSettings):
     baseline_max_output_tokens: int | None = Field(default=None, ge=1, le=128000)
     baseline_max_refinement_rounds: int = Field(default=3, ge=0, le=5)
     enable_deterministic_synthesis_fast_path: bool = True
+    enable_v6_competitive_reasoning: bool = False
 
     # Evaluation-only stage switches (must remain True in production)
     enable_independent_review: bool = True
