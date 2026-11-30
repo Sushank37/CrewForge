@@ -2,6 +2,9 @@ import React, { useEffect, useRef, useState } from "react";
 import { api } from "../api";
 import type { ChatDetail, ChatMessage, TracePayload } from "../types";
 import { acknowledgeSubmission, historicalAnswer, submissionKey } from "../conversation";
+import { Brand } from "./Brand";
+import { ConversationWelcome, PromptSuggestions } from "./ConversationWelcome";
+import { InterfaceIcon } from "./InterfaceIcon";
 import { ConversationComposer, type ChatAttachment } from "./ConversationComposer";
 import { AiOfficeWorkspace } from "./AiOfficeWorkspace";
 import { MarkdownRenderer } from "./MarkdownRenderer";
@@ -191,28 +194,27 @@ export const ChatView: React.FC<ChatViewProps> = ({
     } finally { sendingLock.current = false; }
   }
 
-  return <div className="chat-layout private-conversation">
+  const showWelcome = (!chat || !chat.messages.length) && !comparison;
+
+  return <div className={`chat-layout private-conversation ${showWelcome ? "is-welcome" : ""}`}>
     <div className="conversation-bar">
-      <span>{chat?.title ?? "CrewForge"}</span>
+      <span className="conversation-title"><small>Private workspace</small>{chat?.title ?? "New conversation"}</span>
       {latestAssistantRunId && <button type="button" className="public-secondary"
-        onClick={() => setShowActivity(!showActivity)} aria-expanded={showActivity}>Agent activity</button>}
+        onClick={() => setShowActivity(!showActivity)} aria-expanded={showActivity}><InterfaceIcon name="activity" /> Agent activity</button>}
     </div>
     {error && <div className="alert-error" role="alert">{error}</div>}
     {comparison ? <PrivateComparison runId={comparison.runId} original={comparison.original}
       onBack={() => setComparison(null)} /> : <>
       <div className="chat-messages conversation-timeline" aria-label="Conversation">
-        {(!chat || chat.messages.length === 0) && <div className="conversation-welcome">
-          <span aria-hidden="true" className="brand-badge">CF</span>
-          <h1>What can we help you with?</h1>
-          <p>Ask a question or bring a document. CrewForge assembles a team for each message.</p>
-        </div>}
+        {(!chat || chat.messages.length === 0) && <ConversationWelcome />}
         {chat?.messages.map((message) => <article key={message.message_id}
           className={message.role === "user" ? "conversation-user" : "conversation-answer"}>
-          <strong>{message.role === "user" ? "You" : "CrewForge"}</strong>
+          {message.role === "user" ? <strong>You</strong>
+            : <strong className="answer-author"><Brand variant="compact" decorative />CrewForge</strong>}
           {!!message.attachments.length && <div className="att-row">{message.attachments.map((a, i) =>
             <span key={`${a.name}-${i}`} className="att-chip">{a.name}</span>
           )}</div>}
-          {message.status === "running" && <p role="status">The team is working…</p>}
+          {message.status === "running" && <p className="conversation-pending" role="status">The team is working…</p>}
           {message.status === "cancelled" && !message.content && <p>Generation stopped.</p>}
           {message.error && <p role="alert">{message.error}</p>}
           {message.content && (message.role === "user" ? <p>{message.content}</p>
@@ -221,7 +223,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
             <div className="guest-actions">
               <button type="button" className="public-secondary"
                 onClick={() => copyMsg(message.message_id, historicalAnswer(message.content))}>
-                {copiedId === message.message_id ? "Copied" : "Copy"}
+                <InterfaceIcon name="copy" />{copiedId === message.message_id ? "Copied" : "Copy"}
               </button>
               {message.run_id && <button type="button" className="public-secondary"
                 onClick={() => onInspectRun(message.run_id!)}>Sources & details</button>}
@@ -239,9 +241,13 @@ export const ChatView: React.FC<ChatViewProps> = ({
         setAttachments={setAttachments} onError={setError} onSend={() => void handleSend()}
         onStop={activeRunMsg ? () => void handleCancel() : undefined}
         disabled={!chatId || chat?.chat_id !== chatId || sending || Boolean(activeRunMsg)} />
+      {showWelcome && <PromptSuggestions onPick={setPrompt} />}
     </>}
     {showActivity && <aside className="conversation-activity" aria-label="Agent activity">
-      <button type="button" className="public-secondary" onClick={() => setShowActivity(false)}>Close activity</button>
+      <header className="activity-panel-header">
+        <div><InterfaceIcon name="activity" /><h2>Agent activity</h2></div>
+        <button type="button" className="icon-control" aria-label="Close activity" onClick={() => setShowActivity(false)}><InterfaceIcon name="close" /></button>
+      </header>
       <AiOfficeWorkspace trace={activeTrace} isRunning={Boolean(activeRunMsg)} mode="network" />
     </aside>}
   </div>;

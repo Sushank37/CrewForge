@@ -1,4 +1,5 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useEffect, useId, useMemo, useRef, useState } from "react";
+import { InterfaceIcon } from "./InterfaceIcon";
 import { FullBodyCharacter } from "../characters/FullBodyCharacter";
 import {
   OFFICE_DOOR,
@@ -166,20 +167,25 @@ function renderDesk(
   label: string,
   key: string
 ) {
+  const desktopColor = `color-mix(in srgb, ${accent} 20%, var(--office-desk))`;
   return (
     <g key={key} transform={`translate(${x}, ${y})`}>
-      {/* Ambient desk glow when active */}
+      <ellipse cx="2" cy="23" rx="68" ry="27" fill="var(--office-shadow)" fillOpacity=".33" />
+      {/* Desk highlight when active */}
       {active && (
-        <ellipse cx="0" cy="6" rx="58" ry="20" fill={accent} fillOpacity="0.14" />
+        <ellipse cx="0" cy="6" rx="58" ry="20" fill={accent} fillOpacity="0.08" />
       )}
       {/* Chair back behind desk */}
-      <rect x="-14" y="-8" width="28" height="14" rx="5" fill="#1e293b" stroke="#334155" strokeWidth="1" />
+      <rect x="-14" y="-8" width="28" height="14" rx="5" fill="var(--office-wall)" stroke="var(--office-line)" strokeWidth="1" />
       {/* Desk surface */}
-      <rect x="-52" y="2" width="104" height="24" rx="5" fill="#7c4a2d" stroke="#452312" strokeWidth="1.5" />
-      <rect x="-52" y="22" width="104" height="7" rx="2" fill="#5c331c" />
+      <rect x="-58" y="6" width="116" height="29" rx="7" fill="var(--bg)" />
+      <rect x="-58" y="0" width="116" height="28" rx="7" fill={desktopColor} stroke={accent} strokeOpacity={active ? ".8" : ".5"} />
+      <path d="M-50 2H50" stroke="var(--text)" strokeOpacity=".22" />
+      <path d="M-41 32H41" stroke={accent} strokeOpacity={active ? "1" : ".7"} strokeWidth="2.5" />
+      <rect x="-52" y="22" width="104" height="7" rx="2" fill="var(--office-wall)" />
       {/* Desk legs */}
-      <rect x="-46" y="28" width="6" height="12" fill="#3b2011" />
-      <rect x="40" y="28" width="6" height="12" fill="#3b2011" />
+      <rect x="-46" y="28" width="6" height="12" fill="var(--outline)" />
+      <rect x="40" y="28" width="6" height="12" fill="var(--outline)" />
       {/* Monitor / Laptop */}
       <rect
         x="-16"
@@ -187,8 +193,8 @@ function renderDesk(
         width="32"
         height="18"
         rx="2.5"
-        fill="#0f172a"
-        stroke={active ? accent : "#475569"}
+        fill="var(--bg)"
+        stroke={accent}
         strokeWidth="1.5"
       />
       <rect
@@ -197,14 +203,14 @@ function renderDesk(
         width="26"
         height="12"
         rx="1.5"
-        fill={active ? accent : "#1e293b"}
-        fillOpacity={active ? 0.35 : 0.9}
+        fill={accent}
+        fillOpacity={active ? 0.72 : 0.4}
       />
       {/* Coffee mug */}
-      <rect x="26" y="4" width="7" height="7" rx="1.5" fill="#e2e8f0" />
-      <rect x="-38" y="6" width="14" height="5" rx="1" fill="#334155" />
+      <rect x="26" y="4" width="7" height="7" rx="1.5" fill="var(--text)" />
+      <rect x="-38" y="6" width="14" height="5" rx="1" fill="var(--outline)" />
       {/* Desk placard */}
-      <text x="0" y="19" textAnchor="middle" fontSize="8" fontWeight="600" fill="#fde68a" fillOpacity="0.72">
+      <text x="0" y="20" textAnchor="middle" fontSize="9.5" fontWeight="600" fill="var(--text)" fillOpacity="0.92">
         {label}
       </text>
     </g>
@@ -362,6 +368,7 @@ export const AiOfficeWorkspace: React.FC<AiOfficeProps> = ({ trace, isRunning, m
     };
   }, [trace, isRunning]);
 
+  const floorId = useId();
   const sortedActors = Object.values(sim.actors).sort((a, b) => a.y - b.y);
 
   return (
@@ -480,6 +487,13 @@ export const AiOfficeWorkspace: React.FC<AiOfficeProps> = ({ trace, isRunning, m
             </div>
           </div>
 
+          <div className="office-progress" aria-label="Workflow">
+            {["Plan", "Assign", "Work", "Review", "Finalize"].map((label, index) => (
+              <span key={label} data-reached={stage.step >= [1, 2, 2, 3, 4][index]}>
+                <i aria-hidden="true" />{label}
+              </span>
+            ))}
+          </div>
           <div
             className="office-2d-viewport"
             onWheel={(e) => {
@@ -508,132 +522,53 @@ export const AiOfficeWorkspace: React.FC<AiOfficeProps> = ({ trace, isRunning, m
             <svg
               viewBox={`${vbX} ${vbY} ${vbWidth} ${vbHeight}`}
               className="office-2d-svg"
-              role="img"
+              role="group"
               aria-label="CrewForge 2D Miniature AI Office"
             >
               <defs>
-                <linearGradient id="cf-wall-grad" x1="0" y1="0" x2="0" y2="1">
-                  <stop offset="0%" stopColor="#1e1b4b" />
-                  <stop offset="100%" stopColor="#312e81" />
+                <linearGradient id={floorId} x2="0" y2="1">
+                  <stop stopColor="var(--office-wall)" />
+                  <stop offset="1" stopColor="var(--office-floor)" />
                 </linearGradient>
-                <linearGradient id="cf-floor-grad" x1="0" y1="0" x2="0" y2="1">
-                  <stop offset="0%" stopColor="#292038" />
-                  <stop offset="100%" stopColor="#1b1528" />
-                </linearGradient>
-                <linearGradient id="cf-win-grad" x1="0" y1="0" x2="0" y2="1">
-                  <stop offset="0%" stopColor="#0f172a" />
-                  <stop offset="100%" stopColor="#1e293b" />
-                </linearGradient>
+                <pattern id={`${floorId}-tiles`} width="36" height="36" patternUnits="userSpaceOnUse">
+                  <path d="M36 0H0V36" fill="none" stroke="var(--office-line)" strokeOpacity=".2" />
+                </pattern>
               </defs>
+              <rect width={layout.width} height={layout.height} fill={`url(#${floorId})`} />
+              <rect y="82" width={layout.width} height={layout.height - 82} fill={`url(#${floorId}-tiles)`} />
+              <path d={`M0 82H${layout.width}`} stroke="var(--office-line)" strokeWidth="2" />
+              <path d={`M78 211H${layout.width - 43}`} stroke="var(--office-specialist)" strokeOpacity=".3" strokeDasharray="4 7" />
+              <text x="32" y="49" fill="var(--text)" fontSize="14" fontWeight="650" letterSpacing="3">CREWFORGE</text>
+              <text x={layout.width - 32} y="49" textAnchor="end" fill="var(--text)" fontSize="12" fontWeight="600" letterSpacing="2">AI OFFICE</text>
 
-              {/* Back Wall */}
-              <rect x="0" y="0" width={layout.width} height="132" fill="url(#cf-wall-grad)" />
-              <rect x="0" y="128" width={layout.width} height="6" fill="#4338ca" fillOpacity="0.6" />
-
-              {/* Panoramic Windows */}
-              <g>
-                <rect x="235" y="16" width="160" height="82" rx="6" fill="url(#cf-win-grad)" stroke="#6366f1" strokeOpacity="0.45" strokeWidth="2" />
-                <rect x={layout.width - 395} y="16" width="160" height="82" rx="6" fill="url(#cf-win-grad)" stroke="#6366f1" strokeOpacity="0.45" strokeWidth="2" />
-                <circle cx="360" cy="34" r="5" fill="#fde68a" fillOpacity="0.7" />
-                <circle cx={layout.width - 265} cy="32" r="4" fill="#fde68a" fillOpacity="0.6" />
-              </g>
-
-              {/* Center CrewForge Sign */}
-              <g transform={`translate(${layout.leadDesk.x}, 48)`}>
-                <rect x="-72" y="-22" width="144" height="44" rx="10" fill="#0f172a" fillOpacity="0.85" stroke="#818cf8" strokeWidth="1.6" />
-                <text x="0" y="6" textAnchor="middle" fontSize="18" fontWeight="800" fill="#e0e7ff">
-                  CrewForge
-                </text>
-              </g>
-
-              {/* Left Wall Execution Whiteboard */}
-              <g transform="translate(125, 20)">
-                <rect x="0" y="0" width="90" height="90" rx="5" fill="#f8fafc" stroke="#94a3b8" strokeWidth="2.5" />
-                <text x="10" y="17" fontSize="9.5" fontWeight="700" fill="#1e293b">
-                  Workflow
-                </text>
-                {[
-                  { label: "1. Plan", done: stage.step >= 1 },
-                  { label: "2. Assign", done: stage.step >= 2 },
-                  { label: "3. Work", done: stage.step >= 2 },
-                  { label: "4. Review", done: stage.step >= 3 },
-                  { label: "5. Finalize", done: stage.step >= 4 },
-                ].map((item, idx) => (
-                  <text
-                    key={item.label}
-                    x="10"
-                    y={32 + idx * 12.5}
-                    fontSize="8.8"
-                    fontWeight="600"
-                    fill={item.done ? "#059669" : "#64748b"}
-                  >
-                    {item.done ? "✓ " : "○ "}
-                    {item.label}
-                  </text>
-                ))}
-              </g>
-
-              {/* Right Bookshelf */}
-              <g transform={`translate(${layout.width - 200}, 22)`}>
-                <rect x="0" y="0" width="76" height="96" rx="4" fill="#5c331c" stroke="#3b2011" strokeWidth="1.5" />
-                <line x1="4" y1="30" x2="72" y2="30" stroke="#3b2011" strokeWidth="2" />
-                <line x1="4" y1="62" x2="72" y2="62" stroke="#3b2011" strokeWidth="2" />
-                <rect x="10" y="10" width="10" height="19" fill="#6366f1" />
-                <rect x="22" y="12" width="9" height="17" fill="#10b981" />
-                <rect x="34" y="8" width="11" height="21" fill="#f59e0b" />
-                <rect x="14" y="42" width="12" height="19" fill="#ec4899" />
-                <rect x="29" y="44" width="10" height="17" fill="#38bdf8" />
-              </g>
-
-              {/* Floor */}
-              <rect x="0" y="134" width={layout.width} height={layout.height - 134} fill="url(#cf-floor-grad)" />
-              {Array.from({ length: Math.floor((layout.height - 150) / 55) }).map((_, i) => {
-                const fy = 180 + i * 55;
-                return (
-                  <line
-                    key={fy}
-                    x1="0"
-                    y1={fy}
-                    x2={layout.width}
-                    y2={fy}
-                    stroke="#ffffff"
-                    strokeOpacity="0.04"
-                    strokeWidth="1"
-                  />
-                );
-              })}
-
-              {/* Department / Row Zone Labels when expanded beyond 1 row */}
-              {layout.rows > 1 &&
-                Array.from({ length: layout.rows }).map((_, r) => (
-                  <text
-                    key={`wing_${r}`}
-                    x="22"
-                    y={275 + r * 132}
-                    fontSize="10"
-                    fontWeight="700"
-                    fill="#94a3b8"
-                    fillOpacity="0.7"
-                  >
-                    {r === 0 ? "Ops Bay A" : `Specialist Wing ${String.fromCharCode(65 + r)}`}
-                  </text>
-                ))}
-
-              {/* Office Entrance Door */}
-              <g transform={`translate(${OFFICE_DOOR.x - 24}, ${OFFICE_DOOR.y - 75})`}>
-                <rect x="0" y="0" width="44" height="82" rx="4" fill="#475569" stroke="#94a3b8" strokeWidth="1.5" />
-                <rect x="6" y="8" width="32" height="28" rx="2" fill="#38bdf8" fillOpacity="0.2" />
-                <circle cx="36" cy="48" r="2.5" fill="#fbbf24" />
-                <text x="22" y="95" textAnchor="middle" fontSize="8.5" fill="#94a3b8">
-                  Entrance
-                </text>
+              {[
+                { key: "lead", x: layout.leadDesk.x - 104, y: 110, width: 208, height: 94, label: "Lead workspace", palette: "lead" },
+                ...Array.from({ length: layout.rows }, (_, row) => ({
+                  key: `row-${row}`, x: 91, y: 258 + row * 132, width: layout.reviewBay.x - 200,
+                  height: 112, label: row === 0 ? "Specialist workspace" : `Specialist workspace · ${row + 1}`, palette: "specialist",
+                })),
+                { key: "review", x: layout.reviewBay.x - 97, y: layout.reviewBay.y - 55, width: 194, height: 112, label: "Independent review", palette: "review" },
+              ].map((area) => (
+                <g key={area.key}>
+                  <rect x={area.x} y={area.y} width={area.width} height={area.height} rx="15"
+                    fill={`var(--office-${area.palette}-zone)`} stroke={`var(--office-${area.palette})`} strokeOpacity=".58" />
+                  <rect x={area.x + 10} y={area.y + 11} width="4" height="9" rx="2" fill={`var(--office-${area.palette})`} />
+                  <text x={area.x + 19} y={area.y + 19} fill={`var(--office-${area.palette})`} fontSize="10" fontWeight="700"
+                    letterSpacing=".5">{area.label.toUpperCase()}</text>
+                </g>
+              ))}
+              <g transform={`translate(${OFFICE_DOOR.x}, ${OFFICE_DOOR.y})`}>
+                <rect x="-20" y="-43" width="40" height="55" rx="6" fill="var(--office-wall)" stroke="var(--office-line)" />
+                <path d="M-13-35H13V6H-13Z" stroke="var(--office-line)" fill="none" />
+                <circle cx="8" cy="-11" r="2" fill="var(--office-specialist)" />
+                <text y="27" textAnchor="middle" fill="var(--muted)" fontSize="9">Entrance</text>
               </g>
 
               {/* Desks & Dynamic Workstations */}
               {renderDesk(
                 layout.leadDesk.x,
                 layout.leadDesk.y + 16,
-                "#6366f1",
+                sim.actors.lead?.profile.accent ?? "var(--office-lead)",
                 sim.actors.lead?.pose === "working",
                 "Lead Command",
                 "desk_lead"
@@ -645,7 +580,7 @@ export const AiOfficeWorkspace: React.FC<AiOfficeProps> = ({ trace, isRunning, m
                 return renderDesk(
                   d.x,
                   d.y + 18,
-                  "#38bdf8",
+                  actor?.profile.accent ?? "var(--office-specialist)",
                   Boolean(isActive),
                   sp ? sp.role : `Workstation ${idx + 1}`,
                   `desk_sp_${idx}`
@@ -654,7 +589,7 @@ export const AiOfficeWorkspace: React.FC<AiOfficeProps> = ({ trace, isRunning, m
               {renderDesk(
                 layout.reviewBay.x,
                 layout.reviewBay.y + 18,
-                "#10b981",
+                sim.actors.reviewer?.profile.accent ?? "var(--office-review)",
                 sim.actors.reviewer?.pose === "reviewing",
                 "Review & Gate",
                 "desk_review"
@@ -667,7 +602,21 @@ export const AiOfficeWorkspace: React.FC<AiOfficeProps> = ({ trace, isRunning, m
                   <g
                     key={actor.id}
                     data-actor-id={actor.id}
-                    style={{ cursor: "pointer" }}
+                    className="office-actor"
+                    style={{
+                      "--motion-x": `${actor.targetX - actor.x}px`,
+                      "--motion-y": `${actor.targetY - actor.y}px`,
+                    } as React.CSSProperties}
+                    role="button"
+                    aria-label={`Inspect ${actor.role}`}
+                    aria-pressed={isSel}
+                    tabIndex={0}
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter" || event.key === " ") {
+                        event.preventDefault();
+                        setSelectedActorId((prev) => (prev === actor.id ? null : actor.id));
+                      }
+                    }}
                     onClick={() => setSelectedActorId((prev) => (prev === actor.id ? null : actor.id))}
                   >
                     {isSel && (
@@ -677,7 +626,7 @@ export const AiOfficeWorkspace: React.FC<AiOfficeProps> = ({ trace, isRunning, m
                         rx="28"
                         ry="9"
                         fill="none"
-                        stroke="#fbbf24"
+                        stroke="var(--accent-text)"
                         strokeWidth="2.2"
                       />
                     )}
@@ -695,15 +644,28 @@ export const AiOfficeWorkspace: React.FC<AiOfficeProps> = ({ trace, isRunning, m
               })}
 
               {/* Animated Document Handovers, Envelopes, and Revisions */}
-              {sim.packets.map((pkt) => renderPacket(pkt, nowMs))}
+              <g className="office-packets">{sim.packets.map((pkt) => renderPacket(pkt, nowMs))}</g>
             </svg>
           </div>
 
+          {trace && sortedActors.length > 0 && (
+            <div className="office-roster" aria-label="Agents in the office">
+              {sortedActors.map((actor) => (
+                <button type="button" key={actor.id} aria-pressed={selectedActorId === actor.id}
+                  style={{ "--agent-color": actor.profile.accent } as React.CSSProperties}
+                  onClick={() => setSelectedActorId((prev) => prev === actor.id ? null : actor.id)}>
+                  <i aria-hidden="true" />
+                  <span>{actor.role}</span>
+                </button>
+              ))}
+            </div>
+          )}
+
           <div className="office-ticker" aria-live="polite">
-            <span className="ticker-badge">Office Feed</span>
+            <span className="ticker-badge"><InterfaceIcon name="activity" /> Office feed</span>
             <span className="ticker-text">{sim.lastInteractionNote}</span>
             <span className="ticker-meta">
-              {Object.keys(sim.actors).length} in room · {events.length} events · click any agent to inspect
+              {Object.keys(sim.actors).length} in room · {events.length} events · select an agent to inspect
             </span>
           </div>
 
@@ -761,13 +723,14 @@ export const AiOfficeWorkspace: React.FC<AiOfficeProps> = ({ trace, isRunning, m
 
           {showTimeline && events.length > 0 && (
             <div className="office-timeline" aria-label="Live Activity Timeline">
+              <h3 className="office-timeline-title"><InterfaceIcon name="clock" /> Execution timeline</h3>
               {events
                 .slice(-12)
                 .reverse()
                 .map((ev, idx) => (
                   <div key={ev.event_id || `${ev.seq}_${idx}`} className="office-timeline-row">
                     <span className="timeline-seq">#{ev.seq}</span>
-                    <span className="timeline-type">{ev.event_type}</span>
+                    <span className="timeline-type" title={ev.event_type}>{ev.event_type.replaceAll("_", " ")}</span>
                     <span className="timeline-actor">{ev.actor || "system"}</span>
                     <span className="timeline-msg">{ev.message || ""}</span>
                   </div>

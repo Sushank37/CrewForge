@@ -1,3 +1,4 @@
+import type { MouseEvent } from "react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { GuestRequestError, guestPost, guestRequest, isActive, officeTrace } from "../guest";
 import type { GuestJob } from "../guest";
@@ -6,6 +7,9 @@ import { acknowledgeSubmission, historicalAnswer, submissionKey } from "../conve
 import { ConversationComposer, type ChatAttachment } from "./ConversationComposer";
 import { AiOfficeWorkspace } from "./AiOfficeWorkspace";
 import { MarkdownRenderer } from "./MarkdownRenderer";
+import { Brand } from "./Brand";
+import { ConversationWelcome, PromptSuggestions } from "./ConversationWelcome";
+import { InterfaceIcon } from "./InterfaceIcon";
 import "./publicExperience.css";
 
 interface PublicProps {
@@ -14,20 +18,19 @@ interface PublicProps {
   onGuest: () => void;
   onHome: () => void;
   onPrivate: () => void;
+  onConnect: (event: MouseEvent<HTMLAnchorElement>) => void;
 }
 
 const labels = { network: "Agent team", baseline: "Single agent" };
-const endpoint = () => new URL("/mcp", window.location.origin).href;
 
-function PublicHeader({ theme, onToggleTheme, onHome, onPrivate }: PublicProps) {
+function PublicHeader({ theme, onToggleTheme, onHome, onPrivate, onConnect }: PublicProps) {
   return (
     <header className="public-header">
       <button type="button" className="public-brand" onClick={onHome}>
-        <span className="brand-badge" aria-hidden="true">CF</span>
-        CrewForge
+        <Brand />
       </button>
       <nav aria-label="Public navigation">
-        <a href="#judge-connect">Connect via MCP</a>
+        <a href="/connect" onClick={onConnect}>Connect via MCP</a>
         <button type="button" className="public-secondary" onClick={onToggleTheme}>
           {theme === "dark" ? "Light mode" : "Dark mode"}
         </button>
@@ -37,53 +40,33 @@ function PublicHeader({ theme, onToggleTheme, onHome, onPrivate }: PublicProps) 
   );
 }
 
-function JudgeConnect() {
-  const [copied, setCopied] = useState(false);
-  return (
-    <section className="judge-connect public-card" id="judge-connect">
-      <div>
-        <h2>Connect an AI assistant</h2>
-        <p>Add a remote MCP server in your assistant, choose Streamable HTTP, and use this URL. No sign-in is required.</p>
-        <div className="judge-endpoint">
-          <a href={endpoint()}><code>{endpoint()}</code></a>
-          <button type="button" className="public-secondary" onClick={async () => {
-            try {
-              await navigator.clipboard.writeText(endpoint());
-              setCopied(true);
-            } catch {
-              setCopied(false);
-            }
-          }}>{copied ? "Copied" : "Copy URL"}</button>
-        </div>
-        <p>Use <code>run_task</code> to start a team run, then <code>get_task_status</code> and <code>get_task_result</code> to follow it.</p>
-      </div>
-    </section>
-  );
-}
-
 export function PublicLanding(props: PublicProps) {
   return (
     <div className="public-shell">
       <PublicHeader {...props} />
       <main className="public-main">
         <section className="public-hero">
-          <div>
-            <h1>Put an AI team<br /> to work<span>.</span></h1>
-            <p>Bring a task to CrewForge and follow the team from assignment through verification. Run the same task with one agent and compare the results.</p>
-            <div className="public-entry">
-              <button className="public-primary" type="button" onClick={props.onGuest}>Continue as Guest <span aria-hidden="true">→</span></button>
-              <small>No account or API key required</small>
-            </div>
-            <div className="public-entry">
+          <div className="hero-content">
+            <p className="hero-label">Multi-agent reasoning</p>
+            <h1>Put an AI team<br /> to work.</h1>
+            <p className="hero-description">Work through a question with a team of AI specialists. Follow their reasoning from assignment to verification.</p>
+            <div className="public-entries">
+              <button className="public-primary" type="button" onClick={props.onGuest}>Continue as Guest <InterfaceIcon name="arrow" /></button>
               <button className="public-secondary" type="button" onClick={props.onPrivate}>Log In / Sign Up</button>
-              <small>Private workspace with saved chats and your provider settings</small>
             </div>
+            <small>No account or API key needed for guest access.</small>
+          </div>
+          <div className="hero-art"><Brand variant="full" /></div>
+        </section>
+        <section className="landing-workspace">
+          <div className="landing-workspace-intro">
+            <h2>See how the team works.</h2>
+            <p>Open the AI Office during a run to inspect assignments, agent messages, and review decisions as they arrive.</p>
           </div>
           <div className="public-office-preview">
             <AiOfficeWorkspace trace={null} isRunning={false} mode="network" />
           </div>
         </section>
-        <JudgeConnect />
       </main>
     </div>
   );
@@ -129,8 +112,8 @@ function Result({ job, mode, showAnswer = true }: {
   const tools = trace?.tool_executions ?? [];
   return (
     <article className="public-card guest-result">
-      {showAnswer && <h2>{labels[mode]}</h2>}
-      <p role="status" className="guest-stage">{status.status}
+      <h2 className={showAnswer ? undefined : "verification-title"}>{showAnswer ? labels[mode] : "Verification"}</h2>
+      <p role="status" className="guest-stage" data-status={status.status}>{status.status}
         {isActive(job) && status.current_stage !== status.status
           ? ` · ${status.current_stage.replaceAll("_", " ")}` : ""}
       </p>
@@ -282,6 +265,7 @@ export function GuestExperience(props: PublicProps) {
   const [activity, setActivity] = useState<string | null>(null);
   const [details, setDetails] = useState<string | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [historyCollapsed, setHistoryCollapsed] = useState(false);
   const [copied, setCopied] = useState<string | null>(null);
   const action = useRef(false);
   const end = useRef<HTMLDivElement>(null);
@@ -408,80 +392,114 @@ export function GuestExperience(props: PublicProps) {
   const stop = (id: string) => { void perform(async () => { await guestPost(`/jobs/${id}/cancel`, {}); }); };
 
   return <div className="public-shell guest-chat-shell">
-    <PublicHeader {...props} />
-    <div className="guest-chat-grid">
-      <aside className={`guest-history ${historyOpen ? "history-open" : ""}`} aria-label="Conversation history">
-        <button type="button" className="public-secondary" disabled={busy || !availability}
-          onClick={() => void perform(async () => { await create(); })}>＋ New Chat</button>
-        <nav aria-label="Chats">{chats.map((item) => <button key={item.chat_id} type="button"
-          className="history-chat" disabled={busy} aria-current={item.chat_id === chatId ? "page" : undefined}
-          onClick={() => select(item.chat_id)}>{item.title}</button>)}</nav>
-        <a href="#judge-connect">MCP connection guide</a>
-      </aside>
-      <main className="conversation-main">
-        <div className="conversation-bar">
-          <button type="button" className="public-secondary" aria-expanded={historyOpen}
-            onClick={() => setHistoryOpen(!historyOpen)}>Chats</button>
-          <span>{currentChat?.title ?? "CrewForge"}</span>
-          {(active ?? last) && <button type="button" className="public-secondary"
-            aria-expanded={activity === (active ?? last)?.task_id}
-            onClick={() => setActivity(activity ? null : (active ?? last)!.task_id)}>Agent activity</button>}
-        </div>
-        {comparison ? <GuestComparison {...comparison} onBack={() => setComparison(null)} onStop={stop} /> : <>
-          {availability?.message && <p className="guest-availability" role="status">{availability.message}</p>}
-          {error && <p className="guest-availability" role="alert">{error}</p>}
-          <div className="conversation-timeline" aria-label="Conversation">
-            {!turns.length && <div className="conversation-welcome">
-              <span aria-hidden="true" className="brand-badge">CF</span>
-              <h1>What can we help you with?</h1>
-              <p>Ask a question or bring a document. CrewForge assembles a team for each message.</p>
-            </div>}
-            {turns.map((turn) => <div key={turn.message_id} className="conversation-turn">
-              <article className="conversation-user">
-                <strong>You</strong><p>{turn.prompt}</p>
-                {turn.attachment_names.map((name, i) => <small key={`${name}-${i}`}>{name}</small>)}
-              </article>
-              <article className="conversation-answer">
-                <strong>CrewForge</strong>
-                {turn.answer && <MarkdownRenderer content={historicalAnswer(turn.answer)} />}
-                {["queued", "running"].includes(turn.status) && <p role="status">
-                  {turn.status === "queued" ? "Waiting in the queue…" : "The team is working…"}
-                </p>}
-                {turn.status === "cancelled" && <p>Generation stopped.</p>}
-                {turn.error && <p role="alert">{turn.error}</p>}
-                {turn.answer && <div className="guest-actions">
-                  <button type="button" className="public-secondary" onClick={async () => {
-                    try {
-                      await navigator.clipboard.writeText(historicalAnswer(turn.answer));
-                      setCopied(turn.task_id);
-                    } catch { setError("Couldn’t copy the answer."); }
-                  }}>{copied === turn.task_id ? "Copied" : "Copy"}</button>
-                  <button type="button" className="public-secondary" aria-expanded={details === turn.task_id}
-                    onClick={() => setDetails(details === turn.task_id ? null : turn.task_id)}>Sources & details</button>
-                  <details className="conversation-more">
-                    <summary>More</summary>
-                    <button type="button" className="public-secondary" disabled={busy || (!availability?.available && !turn.comparison_id)}
-                      onClick={() => compare(turn)}>Compare with single agent</button>
-                    <button type="button" className="public-secondary"
-                      onClick={() => setActivity(turn.task_id)}>Agent activity</button>
-                  </details>
-                </div>}
-                {details === turn.task_id && <GuestDetails taskId={turn.task_id} />}
-              </article>
-            </div>)}
-            <div ref={end} />
+    <div className="guest-chat-frame">
+      <div className={`guest-chat-grid ${historyCollapsed ? "history-collapsed" : ""}`}>
+        {historyOpen && <button type="button" className="history-scrim" tabIndex={-1} aria-hidden="true"
+          onClick={() => setHistoryOpen(false)} />}
+        <aside id="guest-history" className={`guest-history ${historyOpen ? "history-open" : ""}`} aria-label="Conversation history">
+          <div className="history-header">
+            <button type="button" className="public-brand" aria-label="CrewForge home" onClick={props.onHome}>
+              <Brand decorative />
+            </button>
+            <button type="button" className="icon-control history-collapse-desktop" aria-label="Collapse history"
+              aria-expanded={!historyCollapsed} aria-controls="guest-history" onClick={() => setHistoryCollapsed(true)}>
+              <InterfaceIcon name="panel" />
+            </button>
+            <button type="button" className="icon-control history-close-mobile" aria-label="Close history"
+              onClick={() => setHistoryOpen(false)}><InterfaceIcon name="close" /></button>
           </div>
-          <ConversationComposer prompt={prompt} setPrompt={setPrompt} attachments={attachments}
-            setAttachments={setAttachments} onError={setError} onSend={() => void send()}
-            onStop={active ? () => stop(active.task_id) : undefined}
-            disabled={busy || !availability?.available || Boolean(active) || (!!chatId && !currentChat)} />
-        </>}
-        {activity && <aside className="conversation-activity" aria-label="Agent activity">
-          <button type="button" className="public-secondary" onClick={() => setActivity(null)}>Close activity</button>
-          <GuestActivity taskId={activity} />
-        </aside>}
-      </main>
+          <button type="button" className="public-secondary history-new" disabled={busy || !availability}
+            onClick={() => void perform(async () => { await create(); })}><InterfaceIcon name="plus" /> New Chat</button>
+          <nav aria-label="Chats">
+            <span className="history-label">Conversations</span>
+            {chats.map((item) => <button key={item.chat_id} type="button"
+              className="history-chat" disabled={busy} aria-current={item.chat_id === chatId ? "page" : undefined}
+              onClick={() => select(item.chat_id)}>
+              <InterfaceIcon name="chat" /><span>{item.title}</span>
+            </button>)}
+          </nav>
+          <div className="history-footer">
+            <a href="/connect" onClick={(event) => {
+              props.onConnect(event);
+              if (event.defaultPrevented) setHistoryOpen(false);
+            }}><InterfaceIcon name="link" /> Connect via MCP</a>
+            <button type="button" onClick={props.onPrivate}><InterfaceIcon name="lock" /> Private workspace</button>
+            <button type="button" onClick={props.onToggleTheme}>
+              <InterfaceIcon name={props.theme === "dark" ? "sun" : "moon"} />
+              {props.theme === "dark" ? "Light mode" : "Dark mode"}
+            </button>
+          </div>
+        </aside>
+        <main className={`conversation-main ${!turns.length && !comparison ? "is-welcome" : ""}`}>
+          <div className="conversation-bar">
+            <button type="button" className="public-secondary history-toggle-mobile" aria-expanded={historyOpen}
+              aria-controls="guest-history" onClick={() => setHistoryOpen(!historyOpen)}><InterfaceIcon name="menu" /> Chats</button>
+            {historyCollapsed && <button type="button" className="icon-control history-restore-desktop" aria-label="Expand history"
+              aria-expanded={false} aria-controls="guest-history" onClick={() => setHistoryCollapsed(false)}>
+              <InterfaceIcon name="panel" />
+            </button>}
+            <span className="conversation-title">
+              <small>Guest workspace</small>{currentChat?.title ?? "New conversation"}
+            </span>
+            {(active ?? last) && <button type="button" className="public-secondary"
+              aria-expanded={activity === (active ?? last)?.task_id}
+              onClick={() => setActivity(activity ? null : (active ?? last)!.task_id)}><InterfaceIcon name="activity" /> Agent activity</button>}
+          </div>
+          {comparison ? <GuestComparison {...comparison} onBack={() => setComparison(null)} onStop={stop} /> : <>
+            {availability?.message && <p className="guest-availability" role="status">{availability.message}</p>}
+            {error && <p className="guest-availability alert-error" role="alert">{error}</p>}
+            <div className="conversation-timeline" aria-label="Conversation">
+              {!turns.length && <ConversationWelcome />}
+              {turns.map((turn) => <div key={turn.message_id} className="conversation-turn">
+                <article className="conversation-user">
+                  <strong>You</strong><p>{turn.prompt}</p>
+                  {turn.attachment_names.map((name, i) => <small key={`${name}-${i}`}>{name}</small>)}
+                </article>
+                <article className="conversation-answer">
+                  <strong className="answer-author"><Brand variant="compact" decorative />CrewForge</strong>
+                  {turn.answer && <MarkdownRenderer content={historicalAnswer(turn.answer)} />}
+                  {["queued", "running"].includes(turn.status) && <p className="conversation-pending" role="status">
+                    {turn.status === "queued" ? "Waiting in the queue…" : "The team is working…"}
+                  </p>}
+                  {turn.status === "cancelled" && <p>Generation stopped.</p>}
+                  {turn.error && <p role="alert">{turn.error}</p>}
+                  {turn.answer && <div className="guest-actions">
+                    <button type="button" className="public-secondary" onClick={async () => {
+                      try {
+                        await navigator.clipboard.writeText(historicalAnswer(turn.answer));
+                        setCopied(turn.task_id);
+                      } catch { setError("Couldn’t copy the answer."); }
+                    }}><InterfaceIcon name="copy" />{copied === turn.task_id ? "Copied" : "Copy"}</button>
+                    <button type="button" className="public-secondary" aria-expanded={details === turn.task_id}
+                      onClick={() => setDetails(details === turn.task_id ? null : turn.task_id)}>Sources & details</button>
+                    <details className="conversation-more">
+                      <summary>More</summary>
+                      <button type="button" className="public-secondary" disabled={busy || (!availability?.available && !turn.comparison_id)}
+                        onClick={() => compare(turn)}>Compare with single agent</button>
+                      <button type="button" className="public-secondary"
+                        onClick={() => setActivity(turn.task_id)}>Agent activity</button>
+                    </details>
+                  </div>}
+                  {details === turn.task_id && <GuestDetails taskId={turn.task_id} />}
+                </article>
+              </div>)}
+              <div ref={end} />
+            </div>
+            <ConversationComposer prompt={prompt} setPrompt={setPrompt} attachments={attachments}
+              setAttachments={setAttachments} onError={setError} onSend={() => void send()}
+              onStop={active ? () => stop(active.task_id) : undefined}
+              disabled={busy || !availability?.available || Boolean(active) || (!!chatId && !currentChat)} />
+            {!turns.length && <PromptSuggestions onPick={setPrompt} />}
+          </>}
+          {activity && <aside className="conversation-activity" aria-label="Agent activity">
+            <header className="activity-panel-header">
+              <div><InterfaceIcon name="activity" /><h2>Agent activity</h2></div>
+              <button type="button" className="icon-control" aria-label="Close activity" onClick={() => setActivity(null)}><InterfaceIcon name="close" /></button>
+            </header>
+            <GuestActivity taskId={activity} />
+          </aside>}
+        </main>
+      </div>
     </div>
-    <JudgeConnect />
   </div>;
 }

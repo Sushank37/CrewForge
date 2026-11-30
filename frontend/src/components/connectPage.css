@@ -1,0 +1,46 @@
+.connect-main {
+  width: min(calc(100% - 40px), var(--measure));
+  margin-inline: auto;
+  padding-block: clamp(32px, 7vw, 76px) 36px;
+}
+.connect-intro { margin-bottom: clamp(22px, 3vw, 35px); }
+.connect-intro h1 {
+  margin: 0;
+  font: 400 clamp(36px, 5.4vw, 62px)/1.04 var(--font-display);
+  letter-spacing: -.054em;
+  text-wrap: balance;
+}
+.connect-intro h1:focus { outline: none; }
+.connect-intro p { max-width: 60ch; font-size: 17px; color: var(--muted); margin: 12px 0 0; }
+.connect-section:not(.public-card) { border-top: 1px solid var(--border); margin-top: 24px; padding-top: 24px; }
+.connect-section h2 { margin: 0 0 10px; font: 400 27px/1.2 var(--font-display); letter-spacing: -.024em; }
+.connect-section p, .connect-section dd, .connect-section li { color: var(--muted); }
+.connect-section p { margin: 9px 0; }
+.connect-section ol { padding-inline-start: 24px; }
+.connect-section li + li { margin-top: 6px; }
+.connect-facts { display: flex; flex-wrap: wrap; gap: 12px 32px; margin: 12px 0 16px; }
+.connect-facts dt, .connect-endpoint span { color: var(--muted); font-size: 12px; }
+.connect-facts dd { margin: 3px 0 0; color: var(--text); font-weight: 630; }
+.connect-endpoint {
+  display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap;
+  gap: 10px; padding: 10px 12px; background: var(--bg); border-radius: var(--radius-control);
+}
+.connect-endpoint code { display: block; overflow-wrap: anywhere; }
+.connect-copy { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.connect-copy-status { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }
+.connect-copy-error { color: var(--danger-text); }
+.connect-section details { border-top: 1px solid var(--border); padding-block: 12px; }
+.connect-section details .connect-copy { margin-top: 8px; }
+.connect-section summary { cursor: pointer; font-weight: 630; }
+.connect-tools { margin: 12px 0 0; }
+.connect-tools > div {
+  display: grid; grid-template-columns: minmax(0, 13rem) minmax(0, 1fr);
+  gap: 8px; padding-block: 10px; border-bottom: 1px solid var(--border);
+}
+.connect-tools dt { font-weight: 620; overflow-wrap: anywhere; }
+.connect-tools dd { margin: 0; }
+
+@media (max-width: 540px) {
+  .connect-main { width: calc(100% - 32px); }
+  .connect-tools > div { grid-template-columns: minmax(0, 1fr); gap: 3px; }
+}

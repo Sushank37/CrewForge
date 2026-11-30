@@ -848,6 +848,7 @@ def create_dashboard_app(
 
     routes: list[Route | Mount] = [
         Route("/", index),
+        *([Route("/connect", index)] if use_react else []),
         Route("/favicon.ico", favicon),
         Route("/api/health", health),
         Route("/api/auth/me", auth_me, methods=["GET"]),

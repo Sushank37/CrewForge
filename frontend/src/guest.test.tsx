@@ -2,6 +2,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "./App";
+import { MarkdownRenderer } from "./components/MarkdownRenderer";
 import { officeTrace, type GuestJob } from "./guest";
 import { historicalAnswer } from "./conversation";
 
@@ -50,6 +51,7 @@ describe("public guest experience", () => {
   beforeEach(() => {
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
     sessionStorage.clear();
+    window.history.replaceState(null, "", "/");
     container = document.createElement("div");
     document.body.append(container);
     root = createRoot(container);
@@ -83,11 +85,14 @@ describe("public guest experience", () => {
     await click("Light mode");
     expect(document.documentElement.dataset.theme).toBe("light");
     await click("Continue as Guest");
-    expect(container.querySelector("h1")?.textContent).toBe("What can we help you with?");
+    expect(container.querySelector("h1")?.textContent).toBe("Intelligence, together.");
     expect(container.textContent).toContain("paid inference is disabled");
     expect(findButton("Send").disabled).toBe(true);
+    await click("Weigh a decision");
+    expect(container.querySelector("textarea")?.value).toContain("Build a decision framework");
+    expect(findButton("Send").disabled).toBe(true);
     expect(container.textContent).toContain("New Chat");
-    expect(container.querySelector('a[href$="/mcp"]')).not.toBeNull();
+    expect(container.querySelector('a[href="/connect"]')).not.toBeNull();
     expect(fetchMock.mock.calls.map(([path]) => path)).toEqual(["/api/auth/me", "/api/guest/session", "/api/guest/chats"]);
 
     await click("Private workspace");
@@ -143,6 +148,34 @@ describe("public guest experience", () => {
     expect(container.textContent).toContain("Not performed");
     const cells = Array.from(container.querySelectorAll("tbody td")).map((cell) => cell.textContent);
     expect(cells).toEqual(["2.00 s", "1.00 s", "7", "2", "123", "—", "$0.0020000", "—"]);
+  });
+
+  it("renders answer tables with header semantics and preserves literal fenced code", async () => {
+    await act(async () => root.render(<MarkdownRenderer content={
+      "## Options\n\n| Plan | Window |\n| --- | ---: |\n| **Staged** | 5 days |\n\n"
+      + "```text\n<script>literal | content</script>\n```"
+    } />));
+    expect(container.querySelector('th[scope="col"]')?.textContent).toBe("Plan");
+    expect(container.querySelector("td strong")?.textContent).toBe("Staged");
+    expect(container.querySelector("pre code")?.textContent).toBe("<script>literal | content</script>");
+    expect(container.querySelector("script")).toBeNull();
+  });
+
+  it("typesets math locally and keeps currency and untrusted links safe", async () => {
+    await import("./components/MathFormula");
+    await act(async () => root.render(<MarkdownRenderer content={String.raw`The price is $8 and the cap is $12.
+
+The formula is $x^2$.
+
+$$
+\frac{x}{2} = 4
+$$
+
+\(\href{javascript:alert(1)}{unsafe}\)`} />));
+    await vi.waitFor(() => expect(container.querySelector(".md-math-display math")).not.toBeNull());
+    expect(container.querySelector(".md-math-inline math")).not.toBeNull();
+    expect(container.textContent).toContain("The price is $8 and the cap is $12.");
+    expect(container.querySelector("a[href]")).toBeNull();
   });
 
   it("retains scenario boundaries and uncertainty while hiding legacy trace formatting", () => {

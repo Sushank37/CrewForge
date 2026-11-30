@@ -1,3 +1,4 @@
+import { Brand } from "./Brand";
 import React, { useEffect, useRef, useState } from "react";
 import { api } from "../api";
 import type { AuthMeResponse, ThemeMode } from "../types";
@@ -173,14 +174,12 @@ export const AuthPage: React.FC<AuthPageProps> = ({
     <div className="auth-page">
       <div className="auth-card">
         <div className="auth-header">
-          <div className="brand-badge" style={{ width: 42, height: 42, fontSize: 16 }}>
-            CF
-          </div>
+          <Brand />
           <div>
-            <h1 style={{ margin: 0, fontSize: 20 }}>
+            <h1>
               {isSignUp ? "Create your CrewForge account" : "Welcome back to CrewForge"}
             </h1>
-            <p className="muted" style={{ margin: "2px 0 0", fontSize: 13 }}>
+            <p className="muted">
               {isSignUp
                 ? "New accounts require email verification before activation."
                 : "Access your private chats, BYOK settings, and MCP workspace."}

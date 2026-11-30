@@ -34,7 +34,11 @@ def test_release_serves_dashboard_and_anonymous_mcp(monkeypatch, tmp_path):
     with TestClient(app, base_url="https://crewforge.example") as client:
         assert client.get("/health").json()["commit"] == "a" * 40
         assert client.get("/health").json()["public_paid_inference_enabled"] is False
-        assert client.get("/").status_code == 200
+        root = client.get("/")
+        assert root.status_code == 200
+        connect = client.get("/connect")
+        assert connect.status_code == 200
+        assert connect.text == root.text
         assert client.get("/assets/app.js").text == "void 0;"
         session = client.get("/api/guest/session")
         assert session.json()["available"] is False

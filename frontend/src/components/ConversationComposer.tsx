@@ -1,4 +1,5 @@
 import { useRef } from "react";
+import { InterfaceIcon } from "./InterfaceIcon";
 import type { ChangeEvent, FormEvent } from "react";
 
 export interface ChatAttachment {
@@ -55,22 +56,26 @@ export function ConversationComposer(props: ComposerProps) {
       </span>)}
     </div>}
     <div className="conversation-input">
-      <input ref={fileInput} type="file" multiple accept=".txt,.md,.csv,.json,.tsv,.log"
-        className="hidden" onChange={(event) => void attach(event)} />
-      <button type="button" className="public-secondary attach-document" title="Attach text documents"
-        aria-label="Attach text documents" onClick={() => fileInput.current?.click()}>+</button>
-      <textarea aria-label="Your message" rows={2} maxLength={32000} value={props.prompt}
-        placeholder="Message CrewForge" onChange={(event) => props.setPrompt(event.target.value)}
+      <textarea id="conversation-prompt" aria-label="Your message" rows={2} maxLength={32000} value={props.prompt}
+        placeholder="Ask CrewForge anything…" onChange={(event) => props.setPrompt(event.target.value)}
         onKeyDown={(event) => {
           if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
             event.preventDefault();
             if (!props.disabled && props.prompt.trim()) props.onSend();
           }
         }} />
+    </div>
+    <div className="conversation-toolbar">
+      <input ref={fileInput} type="file" multiple accept=".txt,.md,.csv,.json,.tsv,.log"
+        className="hidden" onChange={(event) => void attach(event)} />
+      <button type="button" className="public-secondary attach-document" title="Attach text documents"
+        aria-label="Attach text documents" onClick={() => fileInput.current?.click()}><InterfaceIcon name="attach" /><span>Attach</span></button>
+    </div>
+    <div className="conversation-send">
       {props.onStop
-        ? <button type="button" className="public-secondary" onClick={props.onStop}>Stop</button>
+        ? <button type="button" className="public-secondary" onClick={props.onStop}><InterfaceIcon name="stop" /> Stop</button>
         : <button type="submit" className="public-primary"
-          disabled={props.disabled || !props.prompt.trim()}>Send</button>}
+          disabled={props.disabled || !props.prompt.trim()}><InterfaceIcon name="send" /> Send</button>}
     </div>
   </form>;
 }

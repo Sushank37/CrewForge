@@ -1,8 +1,16 @@
-import React from "react";
+import React, { lazy, Suspense } from "react";
+
+const MathFormula = lazy(() => import("./MathFormula"));
+
+function formula(expression: string, display = false) {
+  return <Suspense fallback={<code className={display ? "md-math-display" : "md-math-inline"}>{expression}</code>}>
+    <MathFormula expression={expression} display={display} />
+  </Suspense>;
+}
 
 function renderInline(text: string): React.ReactNode[] {
   const parts: React.ReactNode[] = [];
-  const regex = /(\*\*[^*]+\*\*|`[^`]+`)/g;
+  const regex = /(\*\*[^*]+\*\*|`[^`]+`|\\\((.+?)\\\)|(?<![\\$\w])\$(\S(?:[^$]*?\S)?)\$(?![\w$]))/g;
   let last = 0;
   let match: RegExpExecArray | null;
   let idx = 0;
@@ -19,11 +27,18 @@ function renderInline(text: string): React.ReactNode[] {
           {token.slice(1, -1)}
         </code>
       );
+    } else if (match[2] || match[3]) {
+      parts.push(<React.Fragment key={idx++}>{formula(match[2] || match[3])}</React.Fragment>);
     }
     last = regex.lastIndex;
   }
   if (last < text.length) parts.push(text.slice(last));
   return parts;
+}
+
+function tableCells(line: string): string[] {
+  return line.trim().replace(/^\||(?<!\\)\|$/g, "").split(/(?<!\\)\|/)
+    .map((cell) => cell.trim().replace(/\\\|/g, "|"));
 }
 
 export const MarkdownRenderer: React.FC<{ content: string }> = ({ content }) => {
@@ -34,6 +49,50 @@ export const MarkdownRenderer: React.FC<{ content: string }> = ({ content }) => 
   while (i < lines.length) {
     const line = lines[i];
 
+    const trimmed = line.trim();
+    const blockEnd = trimmed.startsWith("$$") ? "$$" : trimmed.startsWith("\\[") ? "\\]" : null;
+    if (blockEnd) {
+      const end = trimmed.length > 2 && trimmed.endsWith(blockEnd)
+        ? i : lines.findIndex((candidate, index) => index > i && candidate.trim().endsWith(blockEnd));
+      if (end >= i) {
+        const expression = lines.slice(i, end + 1).join("\n").trim().slice(2, -2).trim();
+        if (expression) {
+          blocks.push(<div key={`math-${i}`}>{formula(expression, true)}</div>);
+          i = end + 1;
+          continue;
+        }
+      }
+    }
+
+    if (line.includes("|") && lines[i + 1]?.includes("|")) {
+      const headers = tableCells(line);
+      const divider = tableCells(lines[i + 1]);
+      if (headers.length === divider.length && divider.every((cell) => /^:?-{3,}:?$/.test(cell))) {
+        const start = i;
+        const rows: string[][] = [];
+        i += 2;
+        while (i < lines.length && lines[i].includes("|")) {
+          const cells = tableCells(lines[i]);
+          if (cells.length !== headers.length) break;
+          rows.push(cells);
+          i += 1;
+        }
+        blocks.push(
+          <div key={`table-${start}`} className="md-table-scroll" role="region" aria-label="Answer table" tabIndex={0}>
+            <table className="md-table">
+              <thead><tr>{headers.map((cell, index) =>
+                <th key={index} scope="col">{renderInline(cell)}</th>
+              )}</tr></thead>
+              <tbody>{rows.map((row, index) => <tr key={index}>
+                {row.map((cell, column) => <td key={column}>{renderInline(cell)}</td>)}
+              </tr>)}</tbody>
+            </table>
+          </div>
+        );
+        continue;
+      }
+    }
+
     if (line.trim().startsWith("```")) {
       const codeLines: string[] = [];
       i += 1;
@@ -42,7 +101,7 @@ export const MarkdownRenderer: React.FC<{ content: string }> = ({ content }) => 
         i += 1;
       }
       blocks.push(
-        <pre key={`code-${i}`} className="md-code-block">
+        <pre key={`code-${i}`} className="md-code-block" tabIndex={0}>
           <code>{codeLines.join("\n")}</code>
         </pre>
       );
