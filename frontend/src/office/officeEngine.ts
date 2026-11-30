@@ -338,6 +338,7 @@ export function applyTraceToOffice(
 
   // Process newly arrived batch of execution events in exact sequence
   const events = trace.execution_events || [];
+  const usesArtifactWorkspace = events.some((ev) => ev.event_type === "workspace_initialized");
   let stagger = 0;
 
   events.forEach((ev, idx) => {
@@ -412,19 +413,21 @@ export function applyTraceToOffice(
             bubble: "Task done ✓",
             bubbleUntil: tStart + 2600,
           };
-          packets.push({
-            id: `pkt_${key}`,
-            kind: "result",
-            label: "Output",
-            fromX: actor.deskPos.x,
-            fromY: actor.deskPos.y - 10,
-            toX: dest.x,
-            toY: dest.y - 10,
-            startTime: tStart,
-            durationMs: 1000,
-            color: "#10b981",
-          });
-          stagger += 1;
+          if (!usesArtifactWorkspace) {
+            packets.push({
+              id: `pkt_${key}`,
+              kind: "result",
+              label: "Output",
+              fromX: actor.deskPos.x,
+              fromY: actor.deskPos.y - 10,
+              toX: dest.x,
+              toY: dest.y - 10,
+              startTime: tStart,
+              durationMs: 1000,
+              color: "#10b981",
+            });
+            stagger += 1;
+          }
           note = ev.message || `${actor.role} delivered completed output.`;
         }
         break;
@@ -488,6 +491,28 @@ export function applyTraceToOffice(
             stagger += 1;
           }
           note = ev.message || "Reviewer inspected submitted claims.";
+        }
+        break;
+      }
+      case "artifact_published":
+      case "artifact_revised":
+      case "artifact_challenged": {
+        if (actor) {
+          const bubble = ev.event_type === "artifact_challenged"
+            ? "Challenged model"
+            : ev.event_type === "artifact_revised" ? "Revised model artifact" : "Recorded artifact";
+          actors[actorId] = { ...actor, bubble, bubbleUntil: tStart + 3000 };
+        }
+        note = ev.message || "Model workspace updated.";
+        break;
+      }
+      case "review_started": {
+        if (actor) {
+          actors[actorId] = {
+            ...actor, pose: "reviewing", arrivedPose: "reviewing",
+            bubble: "Checking source constraints", bubbleUntil: tStart + 3000,
+          };
+          note = ev.message || "Started independent model check.";
         }
         break;
       }
@@ -633,6 +658,7 @@ export function applyTraceToOffice(
     const myTasks = tasks.filter((t) => t.assigned_agent_id === id);
     const activeTask = myTasks.find((t) => String(t.status).toLowerCase() === "running" || String(t.status).toLowerCase() === "in_progress");
     const failedTask = myTasks.find((t) => String(t.status).toLowerCase() === "failed");
+    const blockedTask = myTasks.find((t) => String(t.status).toLowerCase() === "blocked");
     const pendingTask = myTasks.find((t) => String(t.status).toLowerCase() === "pending");
     if (isRunning && trace.waiting_for_provider) {
       actor.operationalState = "quota_waiting";
@@ -643,6 +669,9 @@ export function applyTraceToOffice(
     } else if (activeTask) {
       actor.operationalState = "active_inference";
       actor.currentOperation = `Working: ${activeTask.title || activeTask.task_id}`;
+    } else if (blockedTask) {
+      actor.operationalState = "failed";
+      actor.currentOperation = `Blocked: ${blockedTask.title || blockedTask.task_id}`;
     } else if (pendingTask) {
       const deps = pendingTask.depends_on_task_ids || pendingTask.depends_on || [];
       const waitingDeps = deps.filter((d) => !completedTaskIds.has(d));

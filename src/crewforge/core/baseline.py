@@ -13,6 +13,7 @@ from pydantic import BaseModel, Field, model_validator
 
 from crewforge.config import CrewForgeSettings, ProviderType, sanitize_error_message
 from crewforge.core.budget import BudgetError, BudgetExceededError, BudgetManager
+from crewforge.core.collaborative import CollaborativeSolver
 from crewforge.core.competitive import CompetitiveSolver, use_discrete_path
 from crewforge.core.executor import ModelExecutor, RunDeadlineExceededError
 from crewforge.core.retrieval import LocalDocumentRetriever, ReferenceDocument
@@ -218,10 +219,19 @@ class BaselineRunner:
                     database=self._db, run_id=resolved_run_id, actor="baseline"
                 )
 
-            if self._settings.enable_v6_competitive_reasoning and use_discrete_path(
-                cleaned_prompt, self._settings.max_model_calls_per_run,
+            if (
+                (self._settings.enable_v6_competitive_reasoning
+                 or self._settings.enable_v62_collaboration)
+                and use_discrete_path(
+                    cleaned_prompt, self._settings.max_model_calls_per_run,
+                )
+                and (not self._settings.enable_v62_collaboration
+                     or self._settings.effective_max_tasks >= 5)
             ):
-                outcome = await CompetitiveSolver(self._executor, self._db).solve(
+                solver = CompetitiveSolver(self._executor, self._db)
+                if self._settings.enable_v62_collaboration:
+                    solver = CollaborativeSolver(self._executor, self._db, self._settings)
+                outcome = await solver.solve(
                     run_id=resolved_run_id, prompt=cleaned_prompt, evidence=ingested_evidence,
                     deadline=time.monotonic() + max(
                         0.0,

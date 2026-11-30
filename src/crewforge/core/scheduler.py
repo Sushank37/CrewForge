@@ -5,14 +5,23 @@ from __future__ import annotations
 import asyncio
 import time
 from dataclasses import dataclass, field
+from typing import Protocol
 
 from crewforge.config import CrewForgeSettings, sanitize_error_message
 from crewforge.core.budget import BudgetError
 from crewforge.core.executor import RunDeadlineExceededError
-from crewforge.core.worker import SpecialistWorker, WorkerExecutionOutcome
+from crewforge.core.worker import WorkerExecutionOutcome
 from crewforge.providers.base import ProviderError, ProviderResponseError
 from crewforge.schemas import AgentSpec, ExecutionEvent, ExecutionPlan, TaskSpec, TaskStatus
 from crewforge.storage.database import Database
+
+
+class TaskWorker(Protocol):
+    async def execute_task(
+        self, *, run_id: str, original_prompt: str, plan: ExecutionPlan,
+        agent: AgentSpec, task: TaskSpec, completed_tasks_by_id: dict[str, TaskSpec],
+        run_deadline_monotonic: float | None = None, compact_recovery: bool = False,
+    ) -> WorkerExecutionOutcome: ...
 
 
 @dataclass
@@ -35,7 +44,7 @@ class DAGScheduler:
         self,
         *,
         database: Database,
-        worker: SpecialistWorker,
+        worker: TaskWorker,
         settings: CrewForgeSettings,
     ) -> None:
         self._db = database
@@ -50,6 +59,7 @@ class DAGScheduler:
         plan: ExecutionPlan,
         reserve_synthesis_calls: int = 1,
         run_deadline_monotonic: float | None = None,
+        max_parallel_tasks: int | None = None,
     ) -> SchedulerOutcome:
         """Schedule and execute all plan tasks without deadlocking on failures."""
         agents_by_id: dict[str, AgentSpec] = {a.agent_id: a for a in plan.agents}
@@ -157,6 +167,10 @@ class DAGScheduler:
 
                 if not deadline_exceeded and ready_tasks:
                     for task in ready_tasks:
+                        if max_parallel_tasks is not None and (
+                            len(active_asyncio_tasks) >= max_parallel_tasks
+                        ):
+                            break
                         if not await _can_launch_more_calls():
                             budget_exhausted = True
                             await _block_remaining_pending(

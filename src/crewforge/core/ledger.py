@@ -17,6 +17,8 @@ from crewforge.schemas import (
     ExecutionEvent,
     ProposedClaim,
     ProposedEvidence,
+    ReviewDecision,
+    ReviewVerdict,
     SolutionSelection,
     ToolExecutionRecord,
     VerificationStatus,
@@ -90,6 +92,23 @@ class ClaimLedger:
     def __init__(self, database: Database) -> None:
         self._db = database
         self._arithmetic = DeterministicArithmeticTool(database)
+
+    async def record_verified_computation(
+        self, claim: Claim, record: ToolExecutionRecord, verdict: ReviewVerdict,
+    ) -> None:
+        """Persist version-pinned exact computation evidence after independent verification."""
+        from crewforge.tools.discrete import matches_search_record
+
+        if (
+            not matches_search_record(record, claim)
+            or verdict.claim_id != claim.claim_id or verdict.claim_version != claim.version
+            or verdict.run_id != claim.run_id or verdict.reviewer_id == claim.author_agent_id
+            or verdict.decision != ReviewDecision.APPROVE
+        ):
+            raise ClaimRevisionError("Computation, claim and independent verdict must agree.")
+        await self._db.insert_tool_execution(record)
+        await self._db.insert_claim(claim)
+        await self._db.insert_review_verdict(verdict)
 
     async def record_specialist_outputs(
         self,

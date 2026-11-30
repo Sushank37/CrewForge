@@ -11,6 +11,7 @@ from uuid import uuid4
 from crewforge.config import CrewForgeSettings, sanitize_error_message
 from crewforge.core.budget import BudgetError, BudgetExceededError, BudgetManager
 from crewforge.core.claim_graph import ClaimDependencyGraph
+from crewforge.core.collaborative import CollaborativeSolver
 from crewforge.core.competitive import CompetitiveSolver, use_discrete_path
 from crewforge.core.executor import ModelExecutor, RunDeadlineExceededError
 from crewforge.core.ledger import ClaimLedger
@@ -533,10 +534,23 @@ class NetworkRunner:
                     database=self._db, run_id=resolved_run_id, actor="lead"
                 )
 
-            if self._settings.enable_v6_competitive_reasoning and use_discrete_path(
-                cleaned_prompt, self._settings.max_model_calls_per_run,
+            if (
+                (self._settings.enable_v6_competitive_reasoning
+                 or self._settings.enable_v62_collaboration)
+                and use_discrete_path(
+                    cleaned_prompt, self._settings.max_model_calls_per_run,
+                )
+                and (not self._settings.enable_v62_collaboration
+                     or (self._settings.effective_max_tasks >= 5
+                         and self._settings.effective_max_workers >= 2
+                         and self._settings.enable_independent_review))
             ):
-                outcome = await CompetitiveSolver(self._executor, self._db).solve(
+                solver = CompetitiveSolver(self._executor, self._db)
+                if self._settings.enable_v62_collaboration:
+                    solver = CollaborativeSolver(
+                        self._executor, self._db, self._settings, self._planner,
+                    )
+                outcome = await solver.solve(
                     run_id=resolved_run_id, prompt=cleaned_prompt, evidence=ingested_docs,
                     deadline=run_deadline_monotonic, independent=True,
                     max_calls=self._settings.max_model_calls_per_run,
@@ -557,7 +571,10 @@ class NetworkRunner:
                     else RunStatus.PARTIAL,
                     answer=gate.rendered_answer, conversational_answer=gate.conversational_answer,
                     verification=gate.verification, referenced_claim_ids=gate.referenced_claim_ids,
-                    specialist_roles=outcome.roles, synthesis_mode="v6_locked_certificate",
+                    specialist_roles=outcome.roles, synthesis_mode=(
+                        "v62_collaborative_certificate" if self._settings.enable_v62_collaboration
+                        else "v6_locked_certificate"
+                    ),
                     usage=await self._db.aggregate_run_usage(resolved_run_id),
                     latency_ms=(time.perf_counter() - start_perf) * 1000,
                     created_at=created_at, completed_at=datetime.now(UTC),

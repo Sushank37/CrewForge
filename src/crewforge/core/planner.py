@@ -293,10 +293,15 @@ class LeadPlanner:
                 )
             )
 
+        await self.persist_plan(plan)
+        return plan
+
+    async def persist_plan(self, plan: ExecutionPlan) -> None:
+        """Make a validated roster and task graph visible before any assignment runs."""
         await self._db.save_execution_plan(plan)
         await self._db.append_event(
             ExecutionEvent(
-                run_id=run_id,
+                run_id=plan.run_id,
                 event_type="plan_created",
                 actor="lead",
                 message=(
@@ -310,4 +315,3 @@ class LeadPlanner:
                 },
             )
         )
-        return plan

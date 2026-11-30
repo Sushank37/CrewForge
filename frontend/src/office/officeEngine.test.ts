@@ -208,3 +208,47 @@ describe("2D Office Animation Engine (complete recorded run_0edd437ada29 trace)"
     expect(sim.actors.agt_s5.operationalState).toBe("dependency_waiting");
   });
 });
+
+it("shows live artifact dependencies and only draws actual artifact handoffs", () => {
+  const trace: TracePayload = {
+    run_id: "artifact_run",
+    mode: "network",
+    status: "running",
+    provider: "fake",
+    model: "fixture",
+    is_historical_replay: false,
+    roster: [
+      { agent_id: "agt_ops", role: "Operations" },
+      { agent_id: "agt_verify", role: "Independent model verifier" },
+    ],
+    tasks: [
+      { task_id: "ops", assigned_agent_id: "agt_ops", status: "completed" },
+      { task_id: "review", assigned_agent_id: "agt_verify", status: "pending", depends_on: ["assembly"] },
+    ],
+    execution_events: [
+      { seq: 1, event_type: "plan_created", actor: "lead" },
+      { seq: 2, event_type: "workspace_initialized", actor: "lead" },
+      { seq: 3, event_type: "artifact_published", actor: "agt_ops" },
+      { seq: 4, event_type: "task_completed", actor: "agt_ops" },
+      { seq: 5, event_type: "message_sent", actor: "agt_ops", message: "Sent finding message to agt_verify." },
+    ],
+    peer_messages: [],
+    evidence: [],
+    claims: [],
+    review_verdicts: [],
+    tool_executions: [],
+  };
+  const state = applyTraceToOffice(createInitialOfficeState(), trace, true, 1000);
+  expect(state.actors.agt_verify.operationalState).toBe("dependency_waiting");
+  expect(state.packets.filter((p) => p.kind === "result")).toHaveLength(0);
+  const [handoff] = state.packets.filter((p) => p.kind === "message");
+  expect(handoff.fromX).toBe(state.actors.agt_ops.deskPos.x);
+  expect(handoff.toX).toBe(state.actors.agt_verify.deskPos.x);
+  const verifying = applyTraceToOffice(state, {
+    ...trace,
+    execution_events: [...trace.execution_events, {
+      seq: 6, event_type: "review_started", actor: "agt_verify",
+    }],
+  }, true, 1200);
+  expect(verifying.actors.agt_verify.pose).toBe("reviewing");
+});

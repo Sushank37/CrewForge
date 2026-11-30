@@ -3,13 +3,13 @@
 from __future__ import annotations
 
 import hashlib
-import math
 import time
 from fractions import Fraction
 from typing import Literal
 
 from pydantic import Field, model_validator
 
+from crewforge.tools.constraint_bounds import infer_bounds
 from crewforge.tools.discrete import DiscreteProgram, Index, Name, SmallInt, _Contract, _evaluator
 
 MAX_VISITS = 120_000
@@ -240,9 +240,7 @@ def _table(scenario: Scenario, stop: float) -> list[tuple[tuple[str, ...], Witne
     assigned: dict[str, int] = {}
     rows = []
     visited = 0
-    if scenario.project_suffix and math.prod(len(range(d.lower, d.upper + 1))
-                                             for d in domains[:prefix]) > MAX_VISITS * 10:
-        raise _Limit("prefix_search_limit")
+    inferred = infer_bounds(scenario.program)
 
     def walk(index: int) -> bool:
         nonlocal visited
@@ -267,7 +265,7 @@ def _table(scenario: Scenario, stop: float) -> list[tuple[tuple[str, ...], Witne
                 raise _Limit("table_row_limit")
             return True
         name = names[index]
-        lower, upper = lowers[name], uppers[name]
+        lower, upper = inferred.interval(name, assigned, lowers, uppers)
         if name in bounds:
             upper = min(upper, assigned[bounds[name]])
         if name in groups:

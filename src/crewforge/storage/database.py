@@ -1139,6 +1139,22 @@ class Database:
         """Persist a validated ExecutionPlan, its specialist agents, and its tasks."""
         await asyncio.to_thread(self._save_execution_plan_sync, plan)
 
+    def _update_plan_requirements_sync(self, plan: ExecutionPlan) -> None:
+        with self._transaction(immediate=True) as conn:
+            cursor = conn.execute(
+                "UPDATE execution_plans SET user_requirements_json=?, deliverables_json=? "
+                "WHERE plan_id=? AND run_id=?",
+                (json.dumps(plan.user_requirements),
+                 json.dumps([d.model_dump() for d in plan.deliverables]),
+                 plan.plan_id, plan.run_id),
+            )
+            if cursor.rowcount != 1:
+                raise CrossRunReferenceError("Requirement update must match an existing run plan.")
+
+    async def update_plan_requirements(self, plan: ExecutionPlan) -> None:
+        """Update the audited checklist without replacing live agent or task identities."""
+        await asyncio.to_thread(self._update_plan_requirements_sync, plan)
+
     def _transition_task_sync(
         self,
         *,

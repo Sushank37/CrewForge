@@ -22,7 +22,9 @@ from crewforge.tools.portfolio import PortfolioProgram, Query, SumGroup, UpperBo
 FormulaText = Annotated[str, Field(min_length=1, max_length=400)]
 Requirement = Annotated[str, Field(min_length=1, max_length=480)]
 _TOKEN = re.compile(r"[A-Za-z][A-Za-z0-9_]{0,23}|-?\d{1,12}(?:/[1-9]\d{0,11})?|[(),]")
-_OPERATORS = {op: 2 for op in _BINARY} | {"and": 2, "or": 2, "not": 1, "abs": 1, "if": 3}
+_OPERATORS = {op: 2 for op in _BINARY} | {
+    "and": 2, "or": 2, "not": 1, "abs": 1, "if": 3, "indicator": 1,
+}
 
 
 class BoundParameter(_Contract):
@@ -161,6 +163,9 @@ class Compiler:
                 args.append(parse(depth + 1))
             if take() != ")":
                 raise ValueError(f"Wrong arity for {name}.")
+            if name == "indicator":
+                return self._node("if", (args[0], self._node("number", value="1"),
+                                         self._node("number", value="0")))
             return self._node(name, tuple(args))
 
         result = parse()

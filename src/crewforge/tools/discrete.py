@@ -112,6 +112,7 @@ class SearchPoint(_Contract):
     witnesses: list[dict[Name, SmallInt]] = Field(default_factory=list, max_length=MAX_WITNESSES)
     tied_count: int = Field(default=0, ge=0, le=MAX_STATES)
     examined: int = Field(default=0, ge=0, le=MAX_STATES)
+    pruned: int = Field(default=0, ge=0)
     feasible_count: int = Field(default=0, ge=0, le=MAX_STATES)
     reason: Literal[
         "search_space_limit", "time_limit", "undefined_or_oversized_arithmetic",
@@ -185,38 +186,68 @@ def enumerate_discrete(
     points = []
     sweep = program.sweep or [None]
     stop = min(time.monotonic() + MAX_SECONDS, deadline if deadline is not None else math.inf)
-    too_large = state_count * len(sweep) > MAX_STATES
+    from crewforge.tools.constraint_bounds import infer_bounds
+
+    propagation = infer_bounds(program)
+    can_prune = bool(propagation.sums or propagation.upper_pairs)
+    too_large = not can_prune and state_count * len(sweep) > MAX_STATES
     literals = {i: Fraction(n.value) for i, n in enumerate(program.nodes) if n.op == "number"}
     names = [d.name for d in program.domains]
     better = operator.lt if program.direction == "min" else operator.gt
+    lows = {d.name: d.lower for d in program.domains}
+    highs = {d.name: d.upper for d in program.domains}
+    visits = 0
+
+    class EnumerationLimit(Exception):
+        pass
+
+    def pruned_assignments(index: int, partial: dict[str, int]):
+        nonlocal visits
+        visits += 1
+        if visits > MAX_STATES or time.monotonic() >= stop:
+            raise EnumerationLimit
+        if index == len(names):
+            yield tuple(partial[n] for n in names)
+            return
+        name = names[index]
+        lo, hi = propagation.interval(name, partial, lows, highs)
+        for value in range(lo, hi + 1):
+            partial[name] = value
+            yield from pruned_assignments(index + 1, partial)
+        partial.pop(name, None)
+
     for p in sweep:
         best = None
         examined = feasible_count = ties = 0
         witnesses: list[dict[str, int]] = []
         failure = "search_space_limit" if too_large else None
         if not failure:
-            for values in itertools.product(*domains):
-                if time.monotonic() >= stop:
-                    failure = "time_limit"
-                    break
-                bindings = {name: Fraction(v) for name, v in zip(names, values, strict=True)}
-                if p is not None:
-                    bindings[program.parameter] = Fraction(p)
-                try:
-                    value = _evaluate(program, bindings, literals)
-                except ArithmeticError:
-                    failure = "undefined_or_oversized_arithmetic"
-                    break
-                examined += 1
-                if value is None:
-                    continue
-                feasible_count += 1
-                if best is None or better(value, best):
-                    best, witnesses, ties = value, [], 0
-                if value == best:
-                    ties += 1
-                    if len(witnesses) < MAX_WITNESSES:
-                        witnesses.append(dict(zip(names, values, strict=True)))
+            assignments = pruned_assignments(0, {}) if can_prune else itertools.product(*domains)
+            try:
+                for values in assignments:
+                    if time.monotonic() >= stop:
+                        failure = "time_limit"
+                        break
+                    bindings = {name: Fraction(v) for name, v in zip(names, values, strict=True)}
+                    if p is not None:
+                        bindings[program.parameter] = Fraction(p)
+                    try:
+                        value = _evaluate(program, bindings, literals)
+                    except ArithmeticError:
+                        failure = "undefined_or_oversized_arithmetic"
+                        break
+                    examined += 1
+                    if value is None:
+                        continue
+                    feasible_count += 1
+                    if best is None or better(value, best):
+                        best, witnesses, ties = value, [], 0
+                    if value == best:
+                        ties += 1
+                        if len(witnesses) < MAX_WITNESSES:
+                            witnesses.append(dict(zip(names, values, strict=True)))
+            except EnumerationLimit:
+                failure = "time_limit" if time.monotonic() >= stop else "search_space_limit"
         status: Status
         if failure:
             status = "feasible" if witnesses else "unknown"
@@ -226,6 +257,7 @@ def enumerate_discrete(
             parameter_value=p, status=status, objective=str(best) if best is not None else None,
             witnesses=witnesses, tied_count=ties, examined=examined,
             feasible_count=feasible_count, reason=failure,
+            pruned=state_count - examined if can_prune and not failure else 0,
         ))
     return SearchCertificate(
         program_sha256=digest, label=program.label, states_per_point=state_count, points=points,
@@ -303,15 +335,23 @@ def _certificate_matches(program: DiscreteProgram, certificate: SearchCertificat
         or [point.parameter_value for point in certificate.points] != (program.sweep or [None])
     ):
         return False
-    oversized = size * len(certificate.points) > MAX_STATES
+    from crewforge.tools.constraint_bounds import infer_bounds
+
+    propagation = infer_bounds(program)
+    can_prune = bool(propagation.sums or propagation.upper_pairs)
+    oversized = not can_prune and size * len(certificate.points) > MAX_STATES
     for point in certificate.points:
-        if oversized != (point.reason == "search_space_limit") or (oversized and point.examined):
+        if (
+            not can_prune and oversized != (point.reason == "search_space_limit")
+            or oversized and point.examined
+            or (point.pruned and (not can_prune or point.reason))
+        ):
             return False
         complete = point.status in {"proven_optimal", "infeasible"}
         has_witness = point.status in {"proven_optimal", "feasible"}
         if (
             complete != (point.reason is None)
-            or (complete and point.examined != size)
+            or (complete and point.examined + point.pruned != size)
             or not 0 <= point.tied_count <= point.feasible_count <= point.examined <= size
             or len(point.witnesses) != min(point.tied_count, MAX_WITNESSES)
             or has_witness != bool(point.witnesses)
@@ -344,6 +384,8 @@ def render_certificate(certificate: SearchCertificate) -> str:
             f"At parameter {point.parameter_value}: " if point.parameter_value is not None else ""
         )
         detail = f"examined {point.examined} of {certificate.states_per_point} assignments"
+        if point.pruned:
+            detail += f", excluded {point.pruned} by explicit constraints"
         if point.status == "infeasible":
             text = f"no feasible assignment ({detail})"
         elif point.status == "unknown":

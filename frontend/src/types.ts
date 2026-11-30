@@ -109,6 +109,7 @@ export interface TraceEvent {
 
 export interface TraceAgent {
   agent_id: string;
+  agent_ref?: string;
   role: string;
   specialty?: string;
   instructions?: string;

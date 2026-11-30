@@ -8,7 +8,7 @@ import re
 import time
 from dataclasses import dataclass, replace
 from enum import StrEnum
-from typing import Annotated
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
@@ -16,6 +16,7 @@ from crewforge.config import sanitize_error_message
 from crewforge.core.budget import BudgetError
 from crewforge.core.executor import ModelExecutor, RunDeadlineExceededError
 from crewforge.core.honesty_gate import HonestyGate, HonestyGateResult
+from crewforge.core.ledger import ClaimLedger
 from crewforge.providers.base import ProviderError
 from crewforge.schemas import (
     AgentSpec,
@@ -98,6 +99,12 @@ class Quotation(BaseModel):
     exact_text: str = Field(min_length=4, max_length=500)
 
 
+class ArtifactDefect(BaseModel):
+    target: Literal["operations", "economics", "queries"]
+    issue: RequirementText
+    counterexample: RequirementText | None = None
+
+
 class ModelAudit(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     selected_candidate: int | None
@@ -109,6 +116,7 @@ class ModelAudit(BaseModel):
     rejected_candidates: list[int] = Field(default_factory=list, max_length=3)
     memo_approved: bool = False
     certificate_requirements: list[int] = Field(default_factory=list, max_length=16)
+    artifact_defects: list[ArtifactDefect] = Field(default_factory=list, max_length=4)
 
 
 class CandidateState(StrEnum):
@@ -202,6 +210,8 @@ _AUDIT = (
     "request. Reject unsupported comparisons or recommendations. Set memo_approved only if "
     "the selected memo is correct as written. Record missing memo obligations if withheld. "
     "List indices of any explicitly invalid models in rejected_candidates. "
+    "For a repairable model defect, identify the operations, economics or queries artifact "
+    "and give a concrete source conflict or counterexample in artifact_defects. "
     "Approve only zero-based requirement indices fully answered by the certificate and the "
     "memo you have independently checked. In certificate_requirements give the subset "
     "fully answered by the deterministic certificate alone, even if the memo is rejected. "
@@ -632,26 +642,30 @@ class CompetitiveSolver:
     async def _gated_release(
         self, run_id: str, prompt: str, requirements: list[str], candidates: list[SearchCandidate],
         selected: SearchCandidate | None, reviewer: AgentSpec, audit: ModelAudit | None,
-        covered: set[int], evidence: list[Evidence],
+        covered: set[int], evidence: list[Evidence], *,
+        existing_plan: ExecutionPlan | None = None, assembly_task: TaskSpec | None = None,
     ) -> HonestyGateResult:
-        agents = list({c.author.agent_id: c.author for c in candidates}.values())
-        if audit:
-            agents.append(reviewer)
-        tasks = [
-            TaskSpec(
-                run_id=run_id, task_ref=f"task_{idx}", assigned_agent_id=actor.agent_id,
-                title=actor.role, description=actor.instructions,
-                status=TaskStatus.COMPLETED if actor is reviewer or any(
-                    c.author.agent_id == actor.agent_id and _has_complete_proof(c)
-                    for c in candidates
-                ) else TaskStatus.FAILED,
+        if existing_plan is None:
+            agents = list({c.author.agent_id: c.author for c in candidates}.values())
+            if audit:
+                agents.append(reviewer)
+            tasks = [
+                TaskSpec(
+                    run_id=run_id, task_ref=f"task_{idx}", assigned_agent_id=actor.agent_id,
+                    title=actor.role, description=actor.instructions,
+                    status=TaskStatus.COMPLETED if actor is reviewer or any(
+                        c.author.agent_id == actor.agent_id and _has_complete_proof(c)
+                        for c in candidates
+                    ) else TaskStatus.FAILED,
+                )
+                for idx, actor in enumerate(agents, 1)
+            ]
+            task = next(
+                (t for t in tasks if selected and t.assigned_agent_id == selected.author.agent_id),
+                None,
             )
-            for idx, actor in enumerate(agents, 1)
-        ]
-        task = next(
-            (t for t in tasks if selected and t.assigned_agent_id == selected.author.agent_id),
-            None,
-        )
+        else:
+            agents, tasks, task = existing_plan.agents, existing_plan.tasks, assembly_task
         deliverables = [
             RequirementDeliverable(
                 deliverable_id=f"deliv_{idx}", requirement_ref=f"req_{idx}",
@@ -659,11 +673,19 @@ class CompetitiveSolver:
             )
             for idx, requirement in enumerate(requirements, 1)
         ]
-        plan = ExecutionPlan(
-            run_id=run_id, goal="Solve the full bounded optimization problem",
-            agents=agents, tasks=tasks, deliverables=deliverables, user_requirements=requirements,
+        plan = (
+            ExecutionPlan(
+                run_id=run_id, goal="Solve the full bounded optimization problem",
+                agents=agents, tasks=tasks, deliverables=deliverables,
+                user_requirements=requirements,
+            ) if existing_plan is None else existing_plan.model_copy(update={
+                "deliverables": deliverables, "user_requirements": requirements,
+            })
         )
-        await self.db.save_execution_plan(plan)
+        if existing_plan is None:
+            await self.db.save_execution_plan(plan)
+        elif plan.deliverables != existing_plan.deliverables:
+            await self.db.update_plan_requirements(plan)
         if audit:
             await self.db.register_reviewer(ReviewerIdentity(
                 run_id=run_id, reviewer_id=reviewer.agent_id, role=reviewer.role,
@@ -720,9 +742,7 @@ class CompetitiveSolver:
                 rationale="The independent model audit selected this bounded certificate.",
                 evidence_refs=evidence_ids, covered_deliverable_refs=claim.requirement_refs,
             )
-            await self.db.insert_tool_execution(record)
-            await self.db.insert_claim(claim)
-            await self.db.insert_review_verdict(verdict)
+            await ClaimLedger(self.db).record_verified_computation(claim, record, verdict)
             records, claims, verdicts = [record], [claim], [verdict]
             segments = [ReleaseSegment(
                 segment_type="accepted_claim",

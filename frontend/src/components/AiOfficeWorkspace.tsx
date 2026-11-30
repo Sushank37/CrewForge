@@ -369,7 +369,12 @@ export const AiOfficeWorkspace: React.FC<AiOfficeProps> = ({ trace, isRunning, m
   }, [trace, isRunning]);
 
   const floorId = useId();
-  const sortedActors = Object.values(sim.actors).sort((a, b) => a.y - b.y);
+  const artifactRun = trace?.execution_events?.some((event) => event.event_type === "workspace_initialized");
+  const hasAssignedVerifier = trace?.roster?.some((agent) =>
+    agent.agent_ref === "verification" || (artifactRun && agent.role === "Independent model verifier"));
+  const sortedActors = Object.values(sim.actors)
+    .filter((actor) => !hasAssignedVerifier || actor.id !== "reviewer")
+    .sort((a, b) => a.y - b.y);
 
   return (
     <section
