@@ -221,15 +221,15 @@ class BaselineRunner:
 
             if (
                 (self._settings.enable_v6_competitive_reasoning
-                 or self._settings.enable_v62_collaboration)
+                 or self._settings.use_typed_collaboration)
                 and use_discrete_path(
                     cleaned_prompt, self._settings.max_model_calls_per_run,
                 )
-                and (not self._settings.enable_v62_collaboration
+                and (not self._settings.use_typed_collaboration
                      or self._settings.effective_max_tasks >= 5)
             ):
                 solver = CompetitiveSolver(self._executor, self._db)
-                if self._settings.enable_v62_collaboration:
+                if self._settings.use_typed_collaboration:
                     solver = CollaborativeSolver(self._executor, self._db, self._settings)
                 outcome = await solver.solve(
                     run_id=resolved_run_id, prompt=cleaned_prompt, evidence=ingested_evidence,

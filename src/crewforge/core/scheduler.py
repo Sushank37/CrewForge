@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Protocol
 
@@ -60,6 +61,7 @@ class DAGScheduler:
         reserve_synthesis_calls: int = 1,
         run_deadline_monotonic: float | None = None,
         max_parallel_tasks: int | None = None,
+        replacement_for: Callable[[TaskSpec, Exception, set[str]], str | None] | None = None,
     ) -> SchedulerOutcome:
         """Schedule and execute all plan tasks without deadlocking on failures."""
         agents_by_id: dict[str, AgentSpec] = {a.agent_id: a for a in plan.agents}
@@ -73,6 +75,7 @@ class DAGScheduler:
         deadline_exceeded = False
         budget_exhausted = False
         truncation_recovery_used = False
+        reassignment_used = False
 
         async def _mark_blocked_dependents() -> None:
             changed = True
@@ -171,6 +174,11 @@ class DAGScheduler:
                             len(active_asyncio_tasks) >= max_parallel_tasks
                         ):
                             break
+                        if replacement_for and any(
+                            tasks_by_id[tid].assigned_agent_id == task.assigned_agent_id
+                            for tid in active_asyncio_tasks.values()
+                        ):
+                            continue
                         if not await _can_launch_more_calls():
                             budget_exhausted = True
                             await _block_remaining_pending(
@@ -299,7 +307,30 @@ class DAGScheduler:
                         )
                     except (ProviderError, Exception) as exc:
                         if (
-                            isinstance(exc, ProviderResponseError)
+                            replacement_for is not None and not reassignment_used
+                            and not deadline_exceeded and not budget_exhausted
+                            and (run_deadline_monotonic is None
+                                 or time.monotonic() < run_deadline_monotonic)
+                            and await _can_launch_more_calls()
+                        ):
+                            busy = {
+                                tasks_by_id[other].assigned_agent_id
+                                for other in active_asyncio_tasks.values()
+                            }
+                            replacement = replacement_for(task, exc, busy)
+                            if replacement and replacement in agents_by_id:
+                                await self._db.reassign_task(
+                                    run_id, tid, task.assigned_agent_id, replacement,
+                                    getattr(exc, "code", type(exc).__name__),
+                                )
+                                tasks_by_id[tid] = task.model_copy(update={
+                                    "assigned_agent_id": replacement, "status": TaskStatus.PENDING,
+                                })
+                                reassignment_used = True
+                                continue
+                        if (
+                            replacement_for is None
+                            and isinstance(exc, ProviderResponseError)
                             and exc.code in {"truncated_response", "incomplete_response"}
                             and not truncation_recovery_used
                             and (

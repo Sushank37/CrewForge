@@ -73,10 +73,11 @@ def approval(*, quote="At least 4 units are required.", count=1):
     }
 
 
-async def drive(tmp_path, handler, *, prompt=PROMPT, baseline=False, overlap=False):
+async def drive(tmp_path, handler, *, prompt=PROMPT, baseline=False, overlap=False, v7=False):
     settings = CrewForgeSettings(
         _env_file=None, db_path=tmp_path / "collaboration.sqlite", max_concurrency=2,
-        enable_v62_collaboration=True, allow_paid_runs=False, max_retries=0,
+        enable_v62_collaboration=not v7, enable_v7_collaboration=v7,
+        allow_paid_runs=False, max_retries=0,
     )
     db = Database(settings.db_path)
     await db.initialize()
@@ -137,7 +138,8 @@ async def test_specialists_share_validated_artifacts_through_real_dag(tmp_path, 
         assert trace.honesty_gate.release_mode == "full"
 
 
-async def test_auditor_counterexample_revises_one_artifact(tmp_path):
+@pytest.mark.parametrize("v7", [False, True])
+async def test_auditor_counterexample_revises_one_artifact(tmp_path, v7):
     seen = 0
 
     def handler(prompt, schema):
@@ -162,13 +164,21 @@ async def test_auditor_counterexample_revises_one_artifact(tmp_path):
             return approval()
         return {Foundation: foundation(), Economics: ECON}[schema]
 
-    result, trace, _ = await drive(tmp_path, handler)
+    result, trace, _ = await drive(tmp_path, handler, v7=v7)
     assert result.verification.answer_complete and result.usage.model_calls == 6
     assert "units=4" in result.answer and "units=0" not in result.answer
     revised = [e.payload for e in trace.events if e.event_type == "artifact_revised"]
     assert {v["artifact_id"].split(":")[-1] for v in revised} == {"operations", "assembly"}
     assert any(m.message_type == "warning" for m in trace.messages)
     assert all(v["version"] == 2 for v in revised)
+    reviewed = [e.payload["artifacts"] for e in trace.events
+                if e.payload.get("mechanism") == "independent_audit"]
+    assert [
+        {entry["id"].split(":")[-1]: entry["version"] for entry in refs} for refs in reviewed
+    ] == [
+        {"assembly": 1, "operations": 1, "economics": 1},
+        {"assembly": 2, "operations": 2, "economics": 1},
+    ]
 
 
 async def test_failed_specialist_preserves_independent_valid_work(tmp_path):
@@ -258,7 +268,8 @@ def test_replays_observed_v61_binding_query_and_indicator_failures():
 
 
 @pytest.mark.skipif(not ARCHIVE.is_file(), reason="private stress input unavailable")
-async def test_typed_specialists_assemble_stress_certificate_and_all_rebates(tmp_path):
+@pytest.mark.parametrize("v7", [False, True])
+async def test_typed_specialists_assemble_stress_certificate_and_all_rebates(tmp_path, v7):
     # The scripted inputs are structured models. The oracle is invoked only after the run.
     base = named_stress()["portfolio"]
     names = {f["name"]: f["expression"] for f in base["formulas"]}
@@ -315,7 +326,9 @@ async def test_typed_specialists_assemble_stress_certificate_and_all_rebates(tmp
             ModelAudit: approval(quote=SOURCE_QUOTATIONS[1], count=6) | {"memo_approved": True},
         }[schema]
 
-    result, trace, _ = await drive(tmp_path, handler, prompt=persisted_input()["prompt"])
+    saved = persisted_input()
+    assert not saved["reference_documents"]
+    result, trace, _ = await drive(tmp_path, handler, prompt=saved["prompt"], v7=v7)
     assert result.verification.answer_complete
     assert_certificate_matches_oracle(
         trace.tool_executions[0].provenance_details["certificate"]["portfolio_result"],
@@ -498,7 +511,8 @@ async def test_regular_invoice_uses_versioned_numeric_handoff(tmp_path):
     assert latest.premise_refs
 
 
-async def test_public_mcp_shows_live_roster_waiting_and_handoffs(tmp_path):
+@pytest.mark.parametrize("v7", [False, True])
+async def test_public_mcp_shows_live_roster_waiting_and_handoffs(tmp_path, v7):
     import httpx
     import uvicorn
     from mcp import ClientSession
@@ -513,8 +527,8 @@ async def test_public_mcp_shows_live_roster_waiting_and_handoffs(tmp_path):
 
     app = create_public_mcp_app(
         settings=CrewForgeSettings(
-            _env_file=None, enable_v62_collaboration=True, allow_paid_runs=False,
-            max_retries=0, max_concurrency=2,
+            _env_file=None, enable_v62_collaboration=not v7, enable_v7_collaboration=v7,
+            allow_paid_runs=False, max_retries=0, max_concurrency=2,
         ),
         db_path=tmp_path / "public.sqlite", budget_db_path=tmp_path / "authority.sqlite",
         provider_factory=lambda _: FakeProvider(handler=handler, delay_seconds=.2, max_retries=0),

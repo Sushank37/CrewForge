@@ -8,6 +8,7 @@ from typing import Annotated, Literal
 
 from pydantic import Field
 
+from crewforge.tools.arithmetic import _extract_word_number_spans
 from crewforge.tools.discrete import (
     _BINARY,
     DiscreteProgram,
@@ -96,6 +97,7 @@ def bind_parameters(brief: ModelBrief, sources: dict[str, str]) -> dict[str, str
             Fraction(token) for token in tokens
             if "/" not in token or int(token.split("/")[1]) != 0
         }
+        numbers.update(Fraction(value) for value, *_ in _extract_word_number_spans(param.quote))
         if Fraction(param.value) not in numbers:
             raise ValueError(f"Declared value of {param.name} is absent from its quotation.")
         params[param.name] = param.value

@@ -123,6 +123,12 @@ class CrewForgeSettings(BaseSettings):
     enable_deterministic_synthesis_fast_path: bool = True
     enable_v6_competitive_reasoning: bool = False
     enable_v62_collaboration: bool = False
+    enable_v7_collaboration: bool = False
+    enable_v7_reassignment: bool = True
+
+    @property
+    def use_typed_collaboration(self) -> bool:
+        return self.enable_v62_collaboration or self.enable_v7_collaboration
 
     # Evaluation-only stage switches (must remain True in production)
     enable_independent_review: bool = True

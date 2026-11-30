@@ -585,32 +585,121 @@ class Database:
         """Update a run record with its final status and serialized RunResult."""
         await asyncio.to_thread(self._complete_run_sync, result)
 
+    @staticmethod
+    def _write_event(conn: sqlite3.Connection, event: ExecutionEvent) -> ExecutionEvent:
+        row = conn.execute(
+            "SELECT COALESCE(MAX(seq), 0) AS max_seq FROM execution_events WHERE run_id = ?",
+            (event.run_id,),
+        ).fetchone()
+        next_seq = int(row["max_seq"]) + 1
+        persisted = event.model_copy(update={"seq": next_seq})
+        conn.execute(
+            """
+            INSERT INTO execution_events (
+                event_id, run_id, seq, event_type, actor, message, payload_json, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                persisted.event_id,
+                persisted.run_id,
+                persisted.seq,
+                persisted.event_type,
+                persisted.actor,
+                persisted.message,
+                json.dumps(persisted.payload, ensure_ascii=False),
+                persisted.created_at.isoformat(),
+            ),
+        )
+        return persisted
+
     def _append_event_sync(self, event: ExecutionEvent) -> ExecutionEvent:
         with self._transaction(immediate=True) as conn:
-            row = conn.execute(
-                "SELECT COALESCE(MAX(seq), 0) AS max_seq FROM execution_events WHERE run_id = ?",
+            return self._write_event(conn, event)
+
+    def _append_artifact_sync(self, event: ExecutionEvent) -> ExecutionEvent:
+        with self._transaction(immediate=True) as conn:
+            run = conn.execute("SELECT status FROM runs WHERE run_id=?", (event.run_id,)).fetchone()
+            if not run or run["status"] != "running":
+                raise CrossRunReferenceError("Artifact publication requires an active run.")
+            data = event.payload
+            task_id = data["task_id"]
+            if data["artifact_id"] != f'{event.run_id}:{data["kind"]}':
+                raise CrossRunReferenceError("Artifact ID is outside its run or type.")
+            if task_id != f"{event.run_id}:recruitment":
+                owner = conn.execute(
+                    "SELECT assigned_agent_id, status, task_ref FROM tasks "
+                    "WHERE run_id=? AND task_id=?",
+                    (event.run_id, task_id),
+                ).fetchone()
+                if (not owner or owner["assigned_agent_id"] != event.actor
+                        or owner["task_ref"] != data["kind"]
+                        or owner["status"] not in {"running", "completed"}):
+                    raise CrossRunReferenceError("Artifact publication lost task ownership.")
+            elif event.actor not in {"lead", "baseline"} or data["kind"] != "foundation":
+                raise CrossRunReferenceError("Only recruitment owns the foundation.")
+            rows = conn.execute(
+                "SELECT payload_json FROM execution_events WHERE run_id=? "
+                "AND event_type IN ('artifact_published','artifact_revised') ORDER BY seq",
                 (event.run_id,),
-            ).fetchone()
-            next_seq = int(row["max_seq"]) + 1
-            persisted = event.model_copy(update={"seq": next_seq})
-            conn.execute(
-                """
-                INSERT INTO execution_events (
-                    event_id, run_id, seq, event_type, actor, message, payload_json, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    persisted.event_id,
-                    persisted.run_id,
-                    persisted.seq,
-                    persisted.event_type,
-                    persisted.actor,
-                    persisted.message,
-                    json.dumps(persisted.payload, ensure_ascii=False),
-                    persisted.created_at.isoformat(),
-                ),
             )
-            return persisted
+            current = {}
+            for row in rows:
+                value = json.loads(row["payload_json"])
+                current[value["artifact_id"]] = value
+            prior = current.get(data["artifact_id"])
+            if prior and prior["task_id"] != task_id:
+                raise CrossRunReferenceError("Artifact task ownership is immutable.")
+            if data["version"] != (prior["version"] + 1 if prior else 1):
+                raise CrossRunReferenceError("Stale artifact write. Read the current version.")
+            visited = set()
+
+            def assert_current(ref, version):
+                entry = current.get(ref)
+                if (not entry or entry["version"] != version or ref == data["artifact_id"]
+                        or entry["status"] not in {"valid", "partial", "verified"}):
+                    raise CrossRunReferenceError("Artifact prerequisite is stale or invalid.")
+                if ref not in visited:
+                    visited.add(ref)
+                    for parent, parent_version in entry["dependencies"]:
+                        assert_current(parent, parent_version)
+
+            for ref, version in data["dependencies"]:
+                assert_current(ref, version)
+            return self._write_event(conn, event)
+
+    async def append_artifact(self, event: ExecutionEvent) -> ExecutionEvent:
+        return await asyncio.to_thread(self._append_artifact_sync, event)
+
+    def _reassign_task_sync(self, run_id, task_id, previous, replacement, reason) -> None:
+        with self._transaction(immediate=True) as conn:
+            self._assert_agent_in_run(conn, run_id, replacement)
+            if replacement == previous:
+                raise CrossRunReferenceError("Reassignment requires a different owner.")
+            prior = conn.execute(
+                "SELECT 1 FROM execution_events WHERE run_id=? AND event_type='task_reassigned' "
+                "AND json_extract(payload_json,'$.task_id')=?", (run_id, task_id),
+            ).fetchone()
+            if prior:
+                raise CrossRunReferenceError("A task may be reassigned only once.")
+            updated = conn.execute(
+                "UPDATE tasks SET assigned_agent_id=?, status='pending', started_at=NULL "
+                "WHERE run_id=? AND task_id=? AND assigned_agent_id=? AND status='running' "
+                "AND EXISTS(SELECT 1 FROM runs WHERE run_id=? AND status='running')",
+                (replacement, run_id, task_id, previous, run_id),
+            )
+            if updated.rowcount != 1:
+                raise CrossRunReferenceError("Task ownership changed before reassignment.")
+            self._write_event(conn, ExecutionEvent(
+                run_id=run_id, event_type="task_reassigned", actor="scheduler",
+                message=f"Reassigned {task_id} to {replacement} ({reason}).",
+                payload={"task_id": task_id, "previous_owner": previous,
+                         "recipient_id": replacement, "reason": reason},
+            ))
+
+    async def reassign_task(self, run_id, task_id, previous, replacement, reason) -> None:
+        await asyncio.to_thread(
+            self._reassign_task_sync, run_id, task_id, previous, replacement, reason,
+        )
 
     async def append_event(self, event: ExecutionEvent) -> ExecutionEvent:
         """Append a sequentially numbered execution event for a run."""
@@ -1648,7 +1737,8 @@ class Database:
         self,
         msg: AgentMessage,
         delivery_recipients: list[str],
-    ) -> None:
+        event: ExecutionEvent | None = None,
+    ) -> bool:
         with self._transaction(immediate=True) as conn:
             self._assert_agent_in_run(conn, msg.run_id, msg.sender_id)
             if msg.recipient_id is not None:
@@ -1665,6 +1755,12 @@ class Database:
                         f"Message related claim '{claim_id}' does not belong to run '{msg.run_id}'."
                     )
 
+            if event is not None:
+                previous = conn.execute(
+                    "SELECT 1 FROM agent_messages WHERE message_id=?", (msg.message_id,),
+                ).fetchone()
+                if previous:
+                    return False
             conn.execute(
                 """
                 INSERT INTO agent_messages (
@@ -1693,13 +1789,31 @@ class Database:
                     (msg.message_id, msg.run_id, target_id),
                 )
 
+            if event is not None:
+                self._write_event(conn, event)
+            return True
+
     async def insert_message(
         self,
         msg: AgentMessage,
         delivery_recipients: list[str],
-    ) -> None:
+        event: ExecutionEvent | None = None,
+    ) -> bool:
         """Persist an agent message and initialize per-recipient delivery rows."""
-        await asyncio.to_thread(self._insert_message_sync, msg, delivery_recipients)
+        return await asyncio.to_thread(self._insert_message_sync, msg, delivery_recipients, event)
+
+    def _message_handoffs_sync(self, run_id: str) -> dict[str, dict]:
+        with self._lock:
+            rows = self._get_connection().execute(
+                "SELECT payload_json FROM execution_events WHERE run_id=? "
+                "AND event_type='message_sent' AND json_array_length("
+                "json_extract(payload_json,'$.artifact_refs'))>0", (run_id,),
+            ).fetchall()
+            return {item["message_id"]: item for row in rows
+                    if (item := json.loads(row["payload_json"]))}
+
+    async def get_message_handoffs(self, run_id: str) -> dict[str, dict]:
+        return await asyncio.to_thread(self._message_handoffs_sync, run_id)
 
     def _get_pending_messages_sync(
         self,
@@ -1717,7 +1831,7 @@ class Database:
                 FROM agent_messages m
                 JOIN message_deliveries d ON m.message_id = d.message_id
                 WHERE d.run_id = ? AND d.recipient_id = ? AND d.status IN ('pending', 'delivered')
-                ORDER BY m.created_at ASC
+                ORDER BY m.created_at ASC, m.message_id ASC LIMIT 64
                 """,
                 (run_id, recipient_id),
             ).fetchall()
@@ -1734,6 +1848,12 @@ class Database:
                         (now, mid, recipient_id),
                     )
 
+            if mark_delivered and rows and msg_ids:
+                self._write_event(conn, ExecutionEvent(
+                    run_id=run_id, event_type="messages_delivered", actor=recipient_id,
+                    message=f"Delivered {len(msg_ids)} inbound message(s) to {recipient_id}.",
+                    payload={"message_ids": msg_ids},
+                ))
             return [
                 AgentMessage(
                     message_id=row["message_id"],
@@ -1765,40 +1885,32 @@ class Database:
         )
 
     def _mark_messages_consumed_sync(
-        self,
-        *,
-        run_id: str,
-        recipient_id: str,
-        message_ids: list[str],
+        self, *, run_id: str, recipient_id: str, message_ids: list[str],
     ) -> None:
-        if not message_ids:
-            return
         now = _utc_iso()
+        changed = []
         with self._transaction(immediate=True) as conn:
-            for mid in message_ids:
-                conn.execute(
-                    """
-                    UPDATE message_deliveries
-                    SET status = 'consumed',
-                        delivered_at = COALESCE(delivered_at, ?),
-                        consumed_at = ?
-                    WHERE message_id = ? AND run_id = ? AND recipient_id = ?
-                    """,
-                    (now, now, mid, run_id, recipient_id),
+            self._assert_agent_in_run(conn, run_id, recipient_id)
+            for mid in dict.fromkeys(message_ids):
+                result = conn.execute(
+                    "UPDATE message_deliveries SET status='consumed', consumed_at=? "
+                    "WHERE message_id=? AND run_id=? AND recipient_id=? AND status='delivered'",
+                    (now, mid, run_id, recipient_id),
                 )
+                if result.rowcount:
+                    changed.append(mid)
+            if changed:
+                self._write_event(conn, ExecutionEvent(
+                    run_id=run_id, event_type="messages_consumed", actor=recipient_id,
+                    message=f"Consumed {len(changed)} inbound message(s) in task context.",
+                    payload={"message_ids": changed},
+                ))
 
     async def mark_messages_consumed(
-        self,
-        *,
-        run_id: str,
-        recipient_id: str,
-        message_ids: list[str],
+        self, *, run_id: str, recipient_id: str, message_ids: list[str],
     ) -> None:
-        """Mark delivered messages as consumed by the target agent."""
         await asyncio.to_thread(
-            self._mark_messages_consumed_sync,
-            run_id=run_id,
-            recipient_id=recipient_id,
+            self._mark_messages_consumed_sync, run_id=run_id, recipient_id=recipient_id,
             message_ids=message_ids,
         )
 
@@ -2034,7 +2146,7 @@ class Database:
                     ), 'pending') AS agg_status
                 FROM agent_messages m
                 WHERE m.run_id = ?
-                ORDER BY m.created_at ASC
+                ORDER BY m.created_at ASC, m.message_id ASC LIMIT 64
                 """,
                 (run_id,),
             ).fetchall()

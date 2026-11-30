@@ -26,6 +26,8 @@ class Artifact:
     requirements: tuple[str, ...]
     value: dict
     bindings: tuple[dict, ...] = ()
+    run_id: str = ""
+    kind: str = ""
 
     def reference(self) -> tuple[str, int]:
         return self.artifact_id, self.version
@@ -79,11 +81,13 @@ class ArtifactWorkspace:
             artifact_id, version, task.assigned_agent_id, task.task_id, tuple(sources),
             tuple(d.reference() for d in dependencies), status, tuple(defects),
             tuple(requirements), value.model_dump(mode="json"), tuple(bindings or ()),
+            self.run_id, key,
         )
-        await self.db.append_event(ExecutionEvent(
+        await self.db.append_artifact(ExecutionEvent(
             run_id=self.run_id, event_type="artifact_revised" if current else "artifact_published",
             actor=task.assigned_agent_id, message=f"{key} v{version} recorded ({status}).",
             payload={
+                "run_id": self.run_id, "kind": key,
                 "task_id": task.task_id, "artifact_id": artifact_id, "version": version,
                 "author": artifact.author, "sources": artifact.sources,
                 "dependencies": artifact.dependencies, "status": status, "defects": defects,

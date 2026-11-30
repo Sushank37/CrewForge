@@ -26,8 +26,10 @@ from crewforge.core.messaging import MessageBus
 from crewforge.core.planner import LeadPlanner, validate_and_materialize_plan
 from crewforge.core.scheduler import DAGScheduler
 from crewforge.core.worker import WorkerExecutionOutcome
+from crewforge.providers.base import ProviderError
 from crewforge.schemas import (
     Evidence,
+    ExecutionEvent,
     PlannerOutput,
 )
 from crewforge.tools.discrete import Domain, Name, SmallInt, _Contract, enumerate_discrete
@@ -150,6 +152,11 @@ _FRAGMENT_INSTRUCTIONS = {
     ),
 }
 _COMPONENTS = {"operations": Operations, "economics": Economics, "queries": Queries}
+_TASK_CAPABILITIES = {
+    "operations": {"analysis"}, "economics": {"calculation"},
+    "queries": {"calculation", "analysis"},
+    "assembly": {"calculation", "synthesis"}, "verification": {"critique"},
+}
 
 
 def canonical_bindings(
@@ -171,6 +178,8 @@ def canonical_bindings(
                         and binding.quote in value[heading.start():end]
                     ):
                         choices.append(key)
+            if not choices and not _HEADING.fullmatch(binding.source):
+                choices = [key for key, value in sources.items() if binding.quote in value]
             if len(choices) == 1:
                 canonical = choices[0]
         normalized = binding.model_copy(update={"source": canonical})
@@ -272,10 +281,18 @@ class ArtifactWorker:
             ],
         )
 
-    async def _receive(self, run_id, agent, predecessor_tasks):
+    async def _receive(self, run_id, agent, task, predecessors, dependencies):
         messages = await self.solver.bus.read_inbox(run_id=run_id, recipient_id=agent.agent_id)
-        allowed = {t.assigned_agent_id for t in predecessor_tasks}
-        return [m for m in messages if m.sender_id in allowed]
+        if not messages or not dependencies:
+            return []
+        allowed = {t.assigned_agent_id for t in predecessors}
+        refs = {tuple(d.reference()) for d in dependencies}
+        handoffs = await self.solver.db.get_message_handoffs(run_id)
+        return [
+            m for m in messages if m.sender_id in allowed and m.message_id in handoffs
+            and handoffs[m.message_id]["correlation_id"] == task.task_id
+            and all(tuple(ref) in refs for ref in handoffs[m.message_id]["artifact_refs"])
+        ]
 
     async def execute_task(
         self, *, run_id, original_prompt, plan, agent, task, completed_tasks_by_id,
@@ -286,18 +303,24 @@ class ArtifactWorker:
         deps = [self.workspace.get(t.task_ref) for t in predecessors]
         if any(d is None or d.status not in {"valid", "partial"} for d in deps):
             raise ValueError("Prerequisite artifact is unavailable or invalidated.")
-        messages = await self._receive(run_id, agent, predecessors)
+        messages = await self._receive(run_id, agent, task, predecessors, deps)
         context = {"foundation": self.foundation.model_dump(mode="json"),
                    "dependencies": [d.value for d in deps],
+                   "pinned_artifacts": [d.reference() for d in deps],
                    "inbox": [m.content for m in messages]}
         deadline = run_deadline_monotonic
         if kind in _COMPONENTS:
+            prior = self.workspace.get(kind)
+            if prior is not None and prior.status == "invalid":
+                context |= {"compiler_defects": prior.defects, "invalid_version": prior.value}
             value = await self._ask(agent, kind, _COMPONENTS[kind], context, deadline)
+            await self._record_consumption(task, deps, "inference")
             await self._validate_piece(agent, kind, value, context, deadline, task, deps, plan)
         elif kind == "assembly":
             await self._assemble(task, agent, deps, plan, deadline)
+            await self._record_consumption(task, deps, "deterministic")
         elif kind == "verification":
-            await self._verify(task, agent, deps, plan, deadline)
+            await self._verify(task, agent, plan, deadline)
         await self.solver.bus.mark_consumed(
             run_id=run_id, recipient_id=agent.agent_id, messages=messages,
         )
@@ -311,12 +334,25 @@ class ArtifactWorker:
                 sent.append(await self.solver.bus.send_message(
                     run_id=run_id, sender_id=agent.agent_id, recipient_id=child.assigned_agent_id,
                     all_agent_ids=[a.agent_id for a in plan.agents], message_type="finding",
+                    artifact_refs=[artifact.reference()], correlation_id=child.task_id,
                     content=(
                         f"Available {artifact.artifact_id}@{artifact.version} ({artifact.status})."
                     ),
                 ))
         return WorkerExecutionOutcome(task.task_id, agent.agent_id,
                                       f"Recorded {kind} artifact.", sent_messages=sent)
+
+    async def _record_consumption(self, task, dependencies, mechanism):
+        if dependencies:
+            references = ", ".join(f"{item.kind} v{item.version}" for item in dependencies)
+            await self.solver.db.append_event(ExecutionEvent(
+                run_id=self.workspace.run_id, actor=task.assigned_agent_id,
+                event_type="artifacts_consumed", message=f"Used {references} for {mechanism}.",
+                payload={"task_id": task.task_id, "mechanism": mechanism, "artifacts": [
+                    {"id": item.artifact_id, "version": item.version, "producer": item.author}
+                    for item in dependencies
+                ]},
+            ))
 
     def _check_piece(self, kind, value):
         if kind == "queries":
@@ -382,8 +418,8 @@ class ArtifactWorker:
         if not complete:
             raise ValueError("Enumeration stopped without a complete certificate.")
 
-    async def _verify(self, task, agent, deps, plan, deadline):
-        self.audit = await self._run_audit(agent, plan, deadline)
+    async def _verify(self, task, agent, plan, deadline):
+        self.audit = await self._run_audit(task, agent, plan, deadline)
         if self.audit is None:
             raise ValueError("Independent verification could not run.")
         approved = _select_candidate([self.candidate], self.audit, self.sources)
@@ -396,7 +432,7 @@ class ArtifactWorker:
                     "task_id": task.task_id, "reason": str(exc)[:600],
                 })
             else:
-                self.audit = await self._run_audit(agent, plan, deadline)
+                self.audit = await self._run_audit(task, agent, plan, deadline)
             approved = _select_candidate([self.candidate], self.audit, self.sources)
         if self.audit is None:
             raise ValueError("Revised model has no independent audit.")
@@ -411,20 +447,31 @@ class ArtifactWorker:
             "task_id": task.task_id, "approved": bool(approved),
         })
 
-    async def _run_audit(self, agent, plan, deadline):
+    async def _run_audit(self, task, agent, plan, deadline):
+        assembly = self.workspace.get("assembly")
+        if assembly is None:
+            return None
         await self.solver._event(plan.run_id, agent.agent_id, "review_started", {})
+        items = {name: item for name in _COMPONENTS
+                 if (item := self.workspace.get(name)) is not None}
         artifacts = {
             name: {
                 "identity": item.artifact_id, "version": item.version, "author": item.author,
                 "dependencies": item.dependencies, "parameters": item.bindings,
                 "data": item.value,
             }
-            for name in _COMPONENTS if (item := self.workspace.get(name)) is not None
+            for name, item in items.items()
         }
-        return await self.solver._audit(
+        audit = await self.solver._audit(
             plan.run_id, agent, json.dumps({"sources": self.sources, "artifacts": artifacts}),
             deadline, [self.candidate], self.independent,
         )
+        if audit is not None:
+            await self._record_consumption(
+                task, [assembly, *items.values()],
+                "independent_audit" if self.independent else "self_review",
+            )
+        return audit
 
     async def _repair_artifact(self, reviewer, defect, plan, deadline):
         target = defect.target
@@ -433,12 +480,14 @@ class ArtifactWorker:
         if target_task is None or prior is None:
             return
         agents = {a.agent_id: a for a in plan.agents}
-        owner = agents[target_task.assigned_agent_id]
+        owner = agents[prior.author]
+        target_task = target_task.model_copy(update={"assigned_agent_id": owner.agent_id})
         messages = []
         if self.solver.settings.enable_peer_messaging and owner.agent_id != reviewer.agent_id:
             msg = await self.solver.bus.send_message(
                 run_id=plan.run_id, sender_id=reviewer.agent_id, recipient_id=owner.agent_id,
                 all_agent_ids=list(agents), message_type="warning",
+                artifact_refs=[prior.reference()], correlation_id=f"{target_task.task_id}:audit",
                 content=f"{defect.issue} {defect.counterexample or ''}".strip(),
             )
             inbox = await self.solver.bus.read_inbox(
@@ -474,7 +523,9 @@ class ArtifactWorker:
         await self._publish(target, target_task, replacement, parents, plan)
         self.audit = None
         if query is not None and target != "queries":
-            query_task = next(t for t in plan.tasks if t.task_ref == "queries")
+            query_task = next(t for t in plan.tasks if t.task_ref == "queries").model_copy(
+                update={"assigned_agent_id": query.author},
+            )
             await self._publish(
                 "queries", query_task, Queries.model_validate(query.value),
                 [self.workspace.get("economics"), self.workspace.get("operations")], plan,
@@ -536,11 +587,20 @@ class CollaborativeSolver(CompetitiveSolver):
         if (assignments["operations"] == assignments["economics"]
                 and "operations" not in dependencies["economics"]):
             dependencies["economics"].append("operations")
+        capabilities = {
+            owner: sorted(
+                ({"reasoning"} | set().union(*(
+                    _TASK_CAPABILITIES[task] for task, assigned in assignments.items()
+                    if owner == assigned
+                ))) & set(self.settings.allowed_capabilities)
+            )
+            for owner in agents
+        }
         plan = PlannerOutput.model_validate({
             "goal": "Assemble and independently check an exact decision model",
             "user_requirements": frame.requirements, "acceptance_criteria": ["Executable proof"],
             "agents": [{"agent_ref": k, "role": v, "instructions": _FORMULAS,
-                        "capabilities": ["reasoning"]} for k, v in agents.items()],
+                        "capabilities": capabilities[k]} for k, v in agents.items()],
             "tasks": [{
                 "task_ref": key, "title": roles[key], "assigned_agent_ref": assignments[key],
                 "description": _FRAGMENT_INSTRUCTIONS.get(key, roles[key]),
@@ -553,6 +613,34 @@ class CollaborativeSolver(CompetitiveSolver):
             } for idx, text in enumerate(frame.requirements, 1)],
         })
         return validate_and_materialize_plan(run_id=run_id, raw_plan=plan, settings=self.settings)
+
+    @staticmethod
+    def _replacement_policy(plan):
+        specialists = {
+            task.assigned_agent_id for task in plan.tasks if task.task_ref in _COMPONENTS
+        }
+        capabilities = {agent.agent_id: set(agent.capabilities) for agent in plan.agents}
+        assigned_count = {
+            owner: sum(t.assigned_agent_id == owner for t in plan.tasks) for owner in specialists
+        }
+
+        def choose(task, error, busy):
+            if task.task_ref not in _COMPONENTS:
+                return None
+            if isinstance(error, ProviderError):
+                if (error.billing_outcome == "unknown"
+                        or error.code not in {"validation_error", "refusal", "truncated_response",
+                                              "incomplete_response"}):
+                    return None
+            elif not isinstance(error, ValueError):
+                return None
+            eligible = specialists - {task.assigned_agent_id}
+            return min(eligible, key=lambda owner: (
+                -len(capabilities[owner] & _TASK_CAPABILITIES[task.task_ref]),
+                owner in busy, assigned_count[owner], owner,
+            ), default=None)
+
+        return choose
 
     async def solve(self, *, run_id: str, prompt: str, evidence: list[Evidence],
                     deadline: float, independent: bool, max_calls: int) -> CompetitiveOutcome:
@@ -585,14 +673,23 @@ class CollaborativeSolver(CompetitiveSolver):
                 await self._event(run_id, task.assigned_agent_id, "dependency_waiting", {
                     "task_id": task.task_id, "dependencies": task.depends_on,
                 })
+        recovery = (
+            self._replacement_policy(plan) if independent and self.settings.enable_v7_collaboration
+            and self.settings.enable_v7_reassignment else None
+        )
         await DAGScheduler(database=self.db, worker=worker, settings=self.settings).run_plan(
             run_id=run_id, original_prompt=prompt, plan=plan, reserve_synthesis_calls=0,
             run_deadline_monotonic=deadline,
             max_parallel_tasks=self.settings.effective_max_concurrency if independent else 1,
+            replacement_for=recovery,
         )
         candidate = worker.candidate
         audit = worker.audit
-        selected = _select_candidate([candidate], audit, sources) if candidate else None
+        verified = workspace.get("verification")
+        selected = (
+            _select_candidate([candidate], audit, sources)
+            if candidate and verified and verified.status == "verified" else None
+        )
         if selected and audit and not audit.memo_approved:
             selected = replace(selected, memo="")
         covered = _covered_indices(selected, audit) if selected and audit else set()

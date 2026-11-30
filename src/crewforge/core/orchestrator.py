@@ -536,17 +536,17 @@ class NetworkRunner:
 
             if (
                 (self._settings.enable_v6_competitive_reasoning
-                 or self._settings.enable_v62_collaboration)
+                 or self._settings.use_typed_collaboration)
                 and use_discrete_path(
                     cleaned_prompt, self._settings.max_model_calls_per_run,
                 )
-                and (not self._settings.enable_v62_collaboration
+                and (not self._settings.use_typed_collaboration
                      or (self._settings.effective_max_tasks >= 5
                          and self._settings.effective_max_workers >= 2
                          and self._settings.enable_independent_review))
             ):
                 solver = CompetitiveSolver(self._executor, self._db)
-                if self._settings.enable_v62_collaboration:
+                if self._settings.use_typed_collaboration:
                     solver = CollaborativeSolver(
                         self._executor, self._db, self._settings, self._planner,
                     )
@@ -572,7 +572,9 @@ class NetworkRunner:
                     answer=gate.rendered_answer, conversational_answer=gate.conversational_answer,
                     verification=gate.verification, referenced_claim_ids=gate.referenced_claim_ids,
                     specialist_roles=outcome.roles, synthesis_mode=(
-                        "v62_collaborative_certificate" if self._settings.enable_v62_collaboration
+                        "v7_collaborative_certificate" if self._settings.enable_v7_collaboration
+                        else "v62_collaborative_certificate"
+                        if self._settings.use_typed_collaboration
                         else "v6_locked_certificate"
                     ),
                     usage=await self._db.aggregate_run_usage(resolved_run_id),

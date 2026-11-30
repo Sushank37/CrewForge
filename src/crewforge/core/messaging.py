@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
+
 from crewforge.schemas import AgentMessage, AgentSpec, ExecutionEvent, OutgoingMessageInstruction
 from crewforge.storage.database import Database
 
@@ -44,6 +47,8 @@ class MessageBus:
         message_type: str,
         content: str,
         related_claim_ids: list[str] | None = None,
+        artifact_refs: list[tuple[str, int]] | None = None,
+        correlation_id: str | None = None,
     ) -> AgentMessage:
         """Persist and enqueue a direct or broadcast message inside the run."""
         bounded_content = content.strip()
@@ -51,7 +56,7 @@ class MessageBus:
             bounded_content = bounded_content[: self._max_message_chars - 3] + "..."
 
         if recipient_id is None:
-            delivery_targets = [aid for aid in all_agent_ids if aid != sender_id]
+            delivery_targets = list(dict.fromkeys(a for a in all_agent_ids if a != sender_id))
         else:
             delivery_targets = [recipient_id]
 
@@ -64,23 +69,22 @@ class MessageBus:
             related_claim_ids=list(related_claim_ids or []),
             delivery_status="pending",
         )
-        await self._db.insert_message(msg, delivery_targets)
-        await self._db.append_event(
-            ExecutionEvent(
-                run_id=run_id,
-                event_type="message_sent",
-                actor=sender_id,
-                message=(
-                    f"Sent {message_type} message to "
-                    f"{recipient_id if recipient_id is not None else 'broadcast'}."
-                ),
-                payload={
-                    "message_id": msg.message_id,
-                    "recipient_id": recipient_id,
-                    "related_claim_ids": msg.related_claim_ids,
-                },
-            )
-        )
+        metadata = {"artifact_refs": artifact_refs or [], "correlation_id": correlation_id}
+        if artifact_refs or correlation_id:
+            identity = json.dumps([
+                run_id, sender_id, recipient_id, sorted(delivery_targets), message_type,
+                bounded_content,
+                msg.related_claim_ids, metadata,
+            ], sort_keys=True)
+            msg = msg.model_copy(update={
+                "message_id": "msg_" + hashlib.sha256(identity.encode()).hexdigest(),
+            })
+        await self._db.insert_message(msg, delivery_targets, ExecutionEvent(
+            run_id=run_id, event_type="message_sent", actor=sender_id,
+            message=f"Sent {message_type} message to {recipient_id or 'broadcast'}.",
+            payload={"message_id": msg.message_id, "recipient_id": recipient_id,
+                     "related_claim_ids": msg.related_claim_ids, **metadata},
+        ))
         return msg
 
     async def dispatch_instructions(
@@ -149,16 +153,6 @@ class MessageBus:
             recipient_id=recipient_id,
             mark_delivered=mark_delivered,
         )
-        if messages and mark_delivered:
-            await self._db.append_event(
-                ExecutionEvent(
-                    run_id=run_id,
-                    event_type="messages_delivered",
-                    actor=recipient_id,
-                    message=f"Delivered {len(messages)} inbound message(s) to {recipient_id}.",
-                    payload={"message_ids": [m.message_id for m in messages]},
-                )
-            )
         return messages
 
     async def mark_consumed(
@@ -176,15 +170,6 @@ class MessageBus:
             run_id=run_id,
             recipient_id=recipient_id,
             message_ids=msg_ids,
-        )
-        await self._db.append_event(
-            ExecutionEvent(
-                run_id=run_id,
-                event_type="messages_consumed",
-                actor=recipient_id,
-                message=f"Consumed {len(msg_ids)} inbound message(s) in model context.",
-                payload={"message_ids": msg_ids},
-            )
         )
 
     async def agents_with_pending_messages(self, run_id: str) -> list[str]:

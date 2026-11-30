@@ -312,6 +312,13 @@ class LeadPlanner:
                     "plan_id": plan.plan_id,
                     "roles": [a.role for a in plan.agents],
                     "task_refs": [t.task_ref for t in plan.tasks],
+                    "assignments": [
+                        {"task_id": t.task_id, "agent_id": t.assigned_agent_id,
+                         "depends_on": t.depends_on}
+                        for t in plan.tasks
+                    ],
+                    "capabilities": {a.agent_id: a.capabilities for a in plan.agents},
+                    "call_limit": self._settings.max_model_calls_per_run,
                 },
             )
         )

@@ -670,7 +670,7 @@ export const AiOfficeWorkspace: React.FC<AiOfficeProps> = ({ trace, isRunning, m
             <span className="ticker-badge"><InterfaceIcon name="activity" /> Office feed</span>
             <span className="ticker-text">{sim.lastInteractionNote}</span>
             <span className="ticker-meta">
-              {Object.keys(sim.actors).length} in room · {events.length} events · select an agent to inspect
+              {sortedActors.length} in room · {events.length} events · select an agent to inspect
             </span>
           </div>
 
@@ -695,8 +695,14 @@ export const AiOfficeWorkspace: React.FC<AiOfficeProps> = ({ trace, isRunning, m
                 const claims = (trace?.claims || []).filter(
                   (c) => c.author_agent_id === selectedActor.id
                 );
-                const verdicts =
-                  selectedActor.id === "reviewer" ? trace?.review_verdicts || [] : [];
+                const verdicts = (trace?.review_verdicts || []).filter(
+                  (v) => selectedActor.id === "reviewer" || v.reviewer_id === selectedActor.id
+                );
+                const workEvents = events.filter((event) =>
+                  (event.actor === selectedActor.id
+                    || event.payload?.recipient_id === selectedActor.id)
+                  && /^(artifact_|artifacts_consumed|tool_executed|task_reassigned)/.test(event.event_type)
+                ).slice(-6);
                 return (
                   <div className="office-inspector-grid">
                     {tasks.length > 0 && (
@@ -709,6 +715,18 @@ export const AiOfficeWorkspace: React.FC<AiOfficeProps> = ({ trace, isRunning, m
                       <div>
                         <strong>Claims ({claims.length}):</strong>{" "}
                         {claims.map((c) => `${c.claim_id}@v${c.version} (${c.status})`).join(" · ")}
+                      </div>
+                    )}
+                    {workEvents.length > 0 && (
+                      <div>
+                        <strong>Artifact and tool activity</strong>
+                        <ul>
+                          {workEvents.map((event, index) => (
+                            <li key={event.event_id || event.seq || index}>
+                              {event.message || event.event_type}
+                            </li>
+                          ))}
+                        </ul>
                       </div>
                     )}
                     {verdicts.length > 0 && (
