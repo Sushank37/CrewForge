@@ -174,6 +174,29 @@ def _evaluate(
     return None
 
 
+def excluded_examples(program: DiscreteProgram, deadline: float) -> dict[int, dict[str, int]]:
+    """Find one assignment excluded solely by each guard for the source auditor."""
+    domains = [range(d.lower, d.upper + 1) for d in program.domains]
+    if program.parameter or not program.constraints or math.prod(map(len, domains)) > 2048:
+        return {}
+    stop = min(deadline, time.monotonic() + 0.05)
+    examples: dict[int, dict[str, int]] = {}
+    names = [domain.name for domain in program.domains]
+    literals = {i: Fraction(n.value) for i, n in enumerate(program.nodes) if n.op == "number"}
+    for values in itertools.product(*domains):
+        if time.monotonic() >= stop or len(examples) == len(program.constraints):
+            break
+        assignment = dict(zip(names, values, strict=True))
+        visit = _evaluator(program, {k: Fraction(v) for k, v in assignment.items()}, literals)
+        try:
+            excluded = [i for i, node in enumerate(program.constraints) if not visit(node)]
+        except ArithmeticError:
+            continue
+        if len(excluded) == 1:
+            examples.setdefault(excluded[0], assignment)
+    return examples
+
+
 def enumerate_discrete(
     program: DiscreteProgram, *, deadline: float | None = None,
 ) -> SearchCertificate:

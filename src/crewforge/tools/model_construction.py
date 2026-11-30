@@ -22,9 +22,16 @@ from crewforge.tools.portfolio import PortfolioProgram, Query, SumGroup, UpperBo
 
 FormulaText = Annotated[str, Field(min_length=1, max_length=400)]
 Requirement = Annotated[str, Field(min_length=1, max_length=480)]
-_TOKEN = re.compile(r"[A-Za-z][A-Za-z0-9_]{0,23}|-?\d{1,12}(?:/[1-9]\d{0,11})?|[(),]")
+_TOKEN = re.compile(
+    r"[A-Za-z][A-Za-z0-9_]{0,23}|[0-9]{1,12}(?:\.[0-9]{1,12})?|<=|>=|==|[+*/=<>()\-,]|\s+"
+)
+_INFIX = {
+    "=": (1, "eq"), "==": (1, "eq"), "<=": (1, "le"), ">=": (1, "ge"),
+    "<": (1, "lt"), ">": (1, "gt"), "+": (2, "add"), "-": (2, "sub"),
+    "*": (3, "mul"), "/": (3, "div"),
+}
 _OPERATORS = {op: 2 for op in _BINARY} | {
-    "and": 2, "or": 2, "not": 1, "abs": 1, "if": 3, "indicator": 1,
+    "ge": 2, "gt": 2, "and": 2, "or": 2, "not": 1, "abs": 1, "if": 3, "indicator": 1,
 }
 
 
@@ -114,7 +121,10 @@ class Compiler:
         for name, value in parameters.items():
             self._define(name, self._node("number", value=value))
         for formula in formulas:
-            self._define(formula.name, self.expression(formula.expression))
+            try:
+                self._define(formula.name, self.expression(formula.expression))
+            except ValueError as exc:
+                raise ValueError(f"Formula {formula.name}: {exc}") from exc
 
     def _define(self, name, index):
         if name in self.names:
@@ -131,53 +141,90 @@ class Compiler:
         return self.cache[key]
 
     def expression(self, expression: str) -> int:
-        text = re.sub(r"\s+", "", expression)
-        tokens = _TOKEN.findall(text)
-        if "".join(tokens) != text:
+        if len(expression) > 400:
+            raise ValueError("Expression exceeds 400 characters.")
+        parts = _TOKEN.findall(expression)
+        if "".join(parts) != expression:
             raise ValueError("Invalid expression token.")
+        tokens = [part for part in parts if not part.isspace()]
         cursor = 0
 
-        def take():
+        def peek():
+            return tokens[cursor] if cursor < len(tokens) else None
+
+        def take(expected=None):
             nonlocal cursor
-            if cursor >= len(tokens):
-                raise ValueError("Incomplete expression.")
-            value = tokens[cursor]
+            value = peek()
+            if value is None or (expected is not None and value != expected):
+                raise ValueError(f"Expected {expected or 'an operand'} at token {cursor + 1}.")
             cursor += 1
             return value
 
-        def parse(depth=0):
-            if depth >= 16:
-                raise ValueError("Expression nesting exceeds 16.")
-            name = take()
-            if name[0].isdigit() or name[0] == "-":
-                return self._node("number", value=name)
-            if cursor >= len(tokens) or tokens[cursor] != "(":
-                if name not in self.names:
-                    raise ValueError(f"Unknown or forward expression reference {name}.")
-                return self.names[name]
-            take()
-            if name not in _OPERATORS:
-                raise ValueError(f"Operator {name} is not allowed.")
-            args = []
-            for i in range(_OPERATORS[name]):
-                if i and take() != ",":
-                    raise ValueError(f"Expected another operand to {name}.")
-                args.append(parse(depth + 1))
-            if take() != ")":
-                raise ValueError(f"Wrong arity for {name}.")
+        def operation(name, args):
+            if name in {"ge", "gt"}:
+                return self._node("le" if name == "ge" else "lt", tuple(reversed(args)))
             if name == "indicator":
                 return self._node("if", (args[0], self._node("number", value="1"),
                                          self._node("number", value="0")))
             return self._node(name, tuple(args))
 
+        def parse(depth=0, precedence=1):
+            if depth >= 16:
+                raise ValueError("Expression nesting exceeds 16.")
+            token = take()
+            if token == "(":
+                left = parse(depth + 1)
+                take(")")
+            elif token == "-":
+                if (peek() or "").isdigit():
+                    left = self._node("number", value="-" + take())
+                else:
+                    left = self._node("sub", (self._node("number", value="0"), parse(depth + 1, 4)))
+            elif token[0].isdigit():
+                left = self._node("number", value=str(Fraction(token)))
+            elif peek() == "(":
+                if token not in _OPERATORS:
+                    raise ValueError(f"Operator {token} is not allowed.")
+                take("(")
+                args = []
+                for index in range(_OPERATORS[token]):
+                    if index:
+                        take(",")
+                    args.append(parse(depth + 1))
+                take(")")
+                left = operation(token, args)
+            elif token in self.names:
+                left = self.names[token]
+            else:
+                raise ValueError(f"Unknown or forward expression reference {token}.")
+            while peek() in _INFIX:
+                rank, name = _INFIX[peek()]
+                if rank < precedence:
+                    break
+                take()
+                right = parse(depth + 1, rank + 1)
+                left = operation(name, [left, right])
+            return left
+
+        # Preserve the compact literal representation used by existing certificates.
+        if re.fullmatch(r"-?[0-9]{1,12}/[1-9][0-9]{0,11}", expression.strip()):
+            return self._node("number", value=expression.strip())
         result = parse()
         if cursor != len(tokens):
             raise ValueError("Unexpected trailing expression tokens.")
         return result
 
     def program(self, domains, constraints, objective, direction) -> DiscreteProgram:
-        guards = [self.expression(e) for e in constraints]
-        target = self.expression(objective)
+        guards = []
+        for index, expression in enumerate(constraints):
+            try:
+                guards.append(self.expression(expression))
+            except ValueError as exc:
+                raise ValueError(f"Constraint {index + 1} ({expression}): {exc}") from exc
+        try:
+            target = self.expression(objective)
+        except ValueError as exc:
+            raise ValueError(f"Objective ({objective}): {exc}") from exc
         return DiscreteProgram(
             domains=domains, nodes=self.nodes, constraints=guards, objective=target,
             direction=direction,

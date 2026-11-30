@@ -124,6 +124,7 @@ class CrewForgeSettings(BaseSettings):
     enable_v6_competitive_reasoning: bool = False
     enable_v62_collaboration: bool = False
     enable_v7_collaboration: bool = False
+    enable_compact_construction: bool = False
     enable_v7_reassignment: bool = True
 
     @property

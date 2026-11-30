@@ -204,7 +204,10 @@ _AUDIT = (
     "Audit complete candidate programs against the original request and source text. A solver's "
     "optimum proves only its encoded program. Independently check domain bounds, each constraint, "
     "shared vs scenario decisions, costs, units, objective, ties and what the exact certificate "
-    "establishes. Look for omitted or wrongly translated constraints and counterexamples. Reject "
+    "establishes. Read each constraint beside its quotation. Test whether it excludes a "
+    "source-permitted assignment, even when its quote is genuine. Compare the rendered answer "
+    "itself with every requested output. List absent outputs in missing_requirements. "
+    "Look for omitted or wrongly translated constraints and counterexamples. Reject "
     "candidates with an incorrect model. Select at most one candidate by its zero-based index. "
     "Check any decision memo against the computed rows, sources, proof scope and original "
     "request. Reject unsupported comparisons or recommendations. Set memo_approved only if "
@@ -260,7 +263,9 @@ def _covered_indices(candidate: SearchCandidate, audit: ModelAudit) -> set[int]:
     indices = set(audit.certificate_requirements)
     if candidate.portfolio is None or (candidate.memo and audit.memo_approved):
         indices.update(audit.approved_requirements)
-    return {i for i in indices if 0 <= i < len(candidate.proposal.requirements)}
+    missing = {" ".join(text.casefold().split()) for text in audit.missing_requirements}
+    return {i for i, text in enumerate(candidate.proposal.requirements)
+            if i in indices and " ".join(text.casefold().split()) not in missing}
 
 
 def _endorsed_requirements(candidate: SearchCandidate, audit: ModelAudit) -> set[str]:

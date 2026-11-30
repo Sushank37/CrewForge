@@ -14,6 +14,7 @@ from crewforge.config import CrewForgeSettings
 from crewforge.core.baseline import BaselineRunner
 from crewforge.core.budget import BudgetManager
 from crewforge.core.collaborative import (
+    ConstructionPlan,
     Economics,
     Foundation,
     Operations,
@@ -73,11 +74,12 @@ def approval(*, quote="At least 4 units are required.", count=1):
     }
 
 
-async def drive(tmp_path, handler, *, prompt=PROMPT, baseline=False, overlap=False, v7=False):
+async def drive(tmp_path, handler, *, prompt=PROMPT, baseline=False, overlap=False, v7=False,
+                compact=False):
     settings = CrewForgeSettings(
         _env_file=None, db_path=tmp_path / "collaboration.sqlite", max_concurrency=2,
         enable_v62_collaboration=not v7, enable_v7_collaboration=v7,
-        allow_paid_runs=False, max_retries=0,
+        enable_compact_construction=compact, allow_paid_runs=False, max_retries=0,
     )
     db = Database(settings.db_path)
     await db.initialize()
@@ -268,8 +270,8 @@ def test_replays_observed_v61_binding_query_and_indicator_failures():
 
 
 @pytest.mark.skipif(not ARCHIVE.is_file(), reason="private stress input unavailable")
-@pytest.mark.parametrize("v7", [False, True])
-async def test_typed_specialists_assemble_stress_certificate_and_all_rebates(tmp_path, v7):
+@pytest.mark.parametrize(("v7", "compact"), [(False, False), (True, False), (True, True)])
+async def test_typed_specialists_assemble_stress_certificate_and_all_rebates(tmp_path, v7, compact):
     # The scripted inputs are structured models. The oracle is invoked only after the run.
     base = named_stress()["portfolio"]
     names = {f["name"]: f["expression"] for f in base["formulas"]}
@@ -321,6 +323,10 @@ async def test_typed_specialists_assemble_stress_certificate_and_all_rebates(tmp
             context = json.loads(prompt)["workspace"]
             assert len(context["dependencies"]) == 2 and context["inbox"]
         return {
+            ConstructionPlan: {"formulation": "scenario_or_sweep", **{
+                k: frame[k]
+                for k in ("domains", "requirements", "operations_role", "economics_role")
+            }},
             Foundation: frame, Operations: operational, Economics: economics, Queries: queries,
             DecisionMemo: {"text": MEMO},
             ModelAudit: approval(quote=SOURCE_QUOTATIONS[1], count=6) | {"memo_approved": True},
@@ -328,7 +334,9 @@ async def test_typed_specialists_assemble_stress_certificate_and_all_rebates(tmp
 
     saved = persisted_input()
     assert not saved["reference_documents"]
-    result, trace, _ = await drive(tmp_path, handler, prompt=saved["prompt"], v7=v7)
+    result, trace, _ = await drive(
+        tmp_path, handler, prompt=saved["prompt"], v7=v7, compact=compact,
+    )
     assert result.verification.answer_complete
     assert_certificate_matches_oracle(
         trace.tool_executions[0].provenance_details["certificate"]["portfolio_result"],
