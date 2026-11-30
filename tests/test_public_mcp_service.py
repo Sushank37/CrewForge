@@ -1214,7 +1214,3 @@ async def test_public_mcp_budget_calculation_multidoc_provenance_trace_and_basel
     assert "1,200" in base_res["answer"]
     assert base_res["verification"]["independent_verification_performed"] is False
     await mgr.shutdown()
-
-
-
-

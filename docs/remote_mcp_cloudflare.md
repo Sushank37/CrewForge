@@ -170,4 +170,3 @@ export CREWFORGE_SMTP_PORT="587"
 export CREWFORGE_SMTP_USER="your-smtp-username"
 export CREWFORGE_SMTP_PASSWORD="your-smtp-password"
 ```
-

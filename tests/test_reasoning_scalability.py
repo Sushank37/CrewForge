@@ -512,4 +512,3 @@ async def test_incomplete_execution_with_zero_verified_claims_is_blocked(tmp_pat
     await db.close()
     assert gate_res.gate_record.passed is False
     assert gate_res.gate_record.release_mode == "blocked"
-
