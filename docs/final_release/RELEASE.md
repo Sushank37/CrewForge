@@ -19,12 +19,12 @@ For rollback, select the previously recorded successful deployment in the same R
 
 | Requirement | Evidence and status |
 | --- | --- |
-| No login or client credentials | PASS offline for public MCP. Private authentication remains in place. |
-| Permanent public HTTPS | Previous service resolves over HTTPS. Verify the release deployment and commit independently. |
-| No judge permission errors | PASS offline for anonymous initialization and discovery. Verify public invocation after deployment. |
-| Streamable HTTP | PASS offline using the MCP SDK. |
-| All tools work | Offline suite exercises submission, polling, results, traces, baseline, cancellation and errors. A real AI-assistant execution is pending paid approval. |
-| Quick tool responses | Queue submission returns a job ID and supports polling. Production timing remains to be checked. |
+| No login or client credentials | Verified on the public MCP endpoint through GitHub Copilot. Private workspace authentication remains in place. |
+| Permanent public HTTPS | Verified on the existing Railway domain for the [accepted release](MCP_ACCEPTANCE.md). |
+| No judge permission errors | Verified anonymous initialization, discovery and successful public invocation. |
+| Streamable HTTP | Verified with protocol discovery and live GitHub Copilot execution. |
+| All tools work | [GitHub Copilot completed both production modes](MCP_ACCEPTANCE.md). The offline suite also covers cancellation and error handling. |
+| Quick tool responses | Queue submission returns a job ID for polling. The acceptance evidence records measured end-to-end run durations. |
 | Google Form submission | PENDING OWNER ACTION. Attach the labelled materials when the form arrives. |
 | Every repository shared | PENDING OWNER ACTION. Confirm links and private collaborator access if needed. |
 | One mentor call booked and attended | PENDING OWNER ACTION. The booking link arrives separately. Missing attendance disqualifies the team. |

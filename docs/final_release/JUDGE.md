@@ -1,12 +1,14 @@
-# Judge quick start
+# Judge quickstart
 
-Use a real AI assistant that supports remote MCP. Add the verified CrewForge public URL as a Streamable HTTP server. The existing Railway URL is [CrewForge MCP](https://crewforge-production-1e4fcb21.up.railway.app/mcp). The active release commit must be confirmed before the demonstration.
+**Public Streamable HTTP endpoint**
 
-After the owner approves and enables the judging allocation, ask the assistant to use CrewForge's `run_task` with a task of your choosing. Ask it to poll `get_task_status` until terminal, then retrieve `get_task_result` and `get_task_trace`. Have it show the final answer, sources, any open requirements, and the agent assignments or contributions recorded in the trace.
+[https://crewforge-production-1e4fcb21.up.railway.app/mcp](https://crewforge-production-1e4fcb21.up.railway.app/mcp)
 
-For a matched comparison, submit the same text and documents once using `run_single_agent`. Poll that ID and obtain its own result. Keep each result, including partial or failed responses. View model identity, calls, token usage and cost separately from answer quality. None of this requires a dashboard account or client provider key.
+CrewForge requires no login, password, API key or token. Leave authentication and headers blank. Your AI assistant may require its own account.
 
+1. In a remote-MCP assistant such as GitHub Copilot Chat, choose **MCP: Add Server → HTTP** and enter the public URL above.
+2. Ask the assistant to call `run_task` once with your task and any reference documents. Save the returned task ID.
+3. Poll `get_task_status` until it finishes. Use `get_task_result` for the answer and sources and `get_task_trace` to see who did what.
+4. Call `run_single_agent` with the identical prompt and documents. Compare its result with the team’s answer. Use `cancel_task` if you need to stop a queued or running job.
 
-## Website walkthrough
-
-Open the [CrewForge website](https://crewforge-production-1e4fcb21.up.railway.app/) and choose **Continue as Guest**. Send a message, then ask a follow-up in the same chat. Use **New Chat** to begin without the previous context. Open **Agent activity** for assignments and contributions and **Sources & details** for verification and calculations. To compare, select **More → Compare with single agent** on a finished answer. This uses the selected turn’s original input snapshot and only runs on request.
+You can also use the [guest website](https://crewforge-production-1e4fcb21.up.railway.app/). Choose **Continue as Guest** and open **Agent activity** to see the team. **More → Compare with single agent** reuses the finished turn’s inputs. Use public-safe tasks for anonymous judging.
