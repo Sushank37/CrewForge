@@ -6,6 +6,7 @@ import asyncio
 import json
 import re
 from dataclasses import dataclass, replace
+from fractions import Fraction
 from typing import Literal
 
 from pydantic import Field
@@ -38,6 +39,7 @@ from crewforge.tools.discrete import (
     Name,
     SmallInt,
     _Contract,
+    _evaluator,
     enumerate_discrete,
     excluded_examples,
 )
@@ -113,6 +115,61 @@ class ConstraintFragment(_Contract):
             formulas=[], constraints=[c.expression for c in self.grounded_constraints],
             keys=[], sums=[], bounds=[], project_suffix=0,
         )
+
+
+_LINEAR_REQUIREMENT = re.compile(
+    r"[^.!?]+? (?:needs?|requires?|must receive) "
+    r"(at least|at most) ([0-9]{1,9}) ([a-z]+)(?: of [a-z ]+)?\.\s+"
+    r"Each (?:identical )?([a-z]+) (?:supplies|provides|uses|consumes|contains) "
+    r"([0-9]{1,9}) \3\.?", re.I,
+)
+
+
+def repair_linear_threshold(
+    fragment: ConstraintFragment, foundation: Foundation, sources: dict[str, str],
+) -> ConstraintFragment | None:
+    """Replace only guards proven to reverse a uniquely stated per-unit bound."""
+    if len(foundation.domains) != 1 or foundation.scenarios:
+        return None
+    domain = foundation.domains[0]
+    parameters = {p.name: p.value for p in foundation.parameters}
+    replacements = []
+    corrected = set()
+    changed = False
+    for guard in fragment.grounded_constraints:
+        quote = guard.evidence
+        match = _LINEAR_REQUIREMENT.fullmatch(quote.exact_text.strip())
+        if not match or quote.exact_text not in sources.get(quote.source, ""):
+            replacements.append(guard)
+            continue
+        quantifier, limit, _, noun, rate = match.groups()
+        if domain.name.casefold() not in {noun.casefold(), noun.casefold() + "s"} or int(rate) == 0:
+            replacements.append(guard)
+            continue
+        if len(list(_LINEAR_REQUIREMENT.finditer(sources[quote.source]))) != 1:
+            replacements.append(guard)
+            continue
+        expression = f"{rate}*{domain.name}"
+        lower = quantifier.casefold() == "at least"
+        correct = f"{limit}<={expression}" if lower else f"{expression}<={limit}"
+        reversed_guard = f"{expression}<={limit}" if lower else f"{limit}<={expression}"
+        program = Compiler([domain], parameters, []).program(
+            [domain], [guard.expression, correct, reversed_guard], "0", "min",
+        )
+        equivalent, differs = True, False
+        for value in range(domain.lower, domain.upper + 1):
+            visit = _evaluator(program, {domain.name: Fraction(value)})
+            original, intended, reverse = (visit(index) for index in program.constraints)
+            equivalent &= original == reverse
+            differs |= original != intended
+        if equivalent and differs:
+            if correct not in corrected:
+                replacements.append(guard.model_copy(update={"expression": correct}))
+                corrected.add(correct)
+            changed = True
+        else:
+            replacements.append(guard)
+    return ConstraintFragment(grounded_constraints=replacements) if changed else None
 
 
 class ObjectiveFragment(_Contract):
@@ -605,16 +662,27 @@ class ArtifactWorker:
             "artifact_id": prior.artifact_id, "version": prior.version,
             "task_id": target_task.task_id, "reason": defect.model_dump(mode="json"),
         })
-        replacement = await self._ask(
-            owner, target + "_revision", _COMPONENTS[target], {
-                "foundation": self.foundation.model_dump(mode="json"),
-                "prior_version": prior.value, "challenge": defect.model_dump(mode="json"),
-                "peer_artifacts": {
-                    name: item.value for name in _COMPONENTS
-                    if name != target and (item := self.workspace.get(name))
-                },
-            }, deadline,
-        )
+        replacement = None
+        if target == "operations" and "grounded_constraints" in prior.value:
+            replacement = repair_linear_threshold(
+                ConstraintFragment.model_validate(prior.value), self.foundation, self.sources,
+            )
+        if replacement is not None:
+            await self.solver._event(plan.run_id, owner.agent_id, "artifact_threshold_corrected", {
+                "task_id": target_task.task_id, "previous_version": prior.version,
+                "replacement": replacement.model_dump(mode="json"),
+            })
+        else:
+            replacement = await self._ask(
+                owner, target + "_revision", _COMPONENTS[target], {
+                    "foundation": self.foundation.model_dump(mode="json"),
+                    "prior_version": prior.value, "challenge": defect.model_dump(mode="json"),
+                    "peer_artifacts": {
+                        name: item.value for name in _COMPONENTS
+                        if name != target and (item := self.workspace.get(name))
+                    },
+                }, deadline,
+            )
         await self.solver.bus.mark_consumed(
             run_id=plan.run_id, recipient_id=owner.agent_id, messages=messages,
         )

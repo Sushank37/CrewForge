@@ -287,13 +287,56 @@ def enumerate_discrete(
     )
 
 
+def _adjacent_minimum_proof(program: DiscreteProgram, certificate: SearchCertificate) -> str:
+    """Explain a failed predecessor using exact values from a simple lower bound."""
+    if len(program.domains) != 1 or program.parameter or program.direction != "min":
+        return ""
+    domain = program.domains[0]
+    point = certificate.points[0]
+    objective = program.nodes[program.objective]
+    if (point.status != "proven_optimal" or not point.witnesses
+            or objective.op != "var" or objective.value != domain.name):
+        return ""
+    count = point.witnesses[0][domain.name]
+    if count <= domain.lower:
+        return ""
+    for index in program.constraints:
+        node = program.nodes[index]
+        if node.op != "le":
+            continue
+        threshold, total = (program.nodes[i] for i in node.args)
+        if threshold.op != "number" or total.op != "mul":
+            continue
+        factors = [program.nodes[i] for i in total.args]
+        variable = next((v for v in factors if v.op == "var" and v.value == domain.name), None)
+        rate = next((v for v in factors if v.op == "number"), None)
+        if variable is None or rate is None:
+            continue
+        required, per_unit = Fraction(threshold.value), Fraction(rate.value)
+        previous, chosen = (count - 1) * per_unit, count * per_unit
+        if per_unit > 0 and previous < required <= chosen:
+            name = domain.name.replace("_", " ")
+            return (
+                f"Minimum: {count} {name}. "
+                f"{count} × {per_unit} = {chosen}, meeting the required {required}. "
+                f"One fewer ({count - 1} {name}) gives {count - 1} × {per_unit} = {previous}, "
+                f"below {required}, so it is infeasible."
+            )
+    return ""
+
+
 def render_certificates(
     certificates: list[SearchCertificate] | tuple[SearchCertificate, ...],
+    programs: list[DiscreteProgram] | None = None,
 ) -> str:
-    return "\n".join(
-        f"{cert.label or f'Search {index}'}:\n{render_certificate(cert)}"
-        for index, cert in enumerate(certificates, 1)
-    )
+    sections = []
+    for index, cert in enumerate(certificates):
+        proof = _adjacent_minimum_proof(programs[index], cert) if programs else ""
+        body = render_certificate(cert)
+        if proof:
+            body = f"{proof}\n{body}"
+        sections.append(f"{cert.label or f'Search {index + 1}'}:\n{body}")
+    return "\n".join(sections)
 
 
 def matches_search_record(record: ToolExecutionRecord, claim: Claim) -> bool:
@@ -343,7 +386,8 @@ def matches_search_record(record: ToolExecutionRecord, claim: Claim) -> bool:
     return (
         data.get("evidence_ids") == claim.evidence_ids
         and all(_certificate_matches(p, c) for p, c in zip(models, parsed, strict=True))
-        and data.get("rendered") == claim.statement == render_certificates(parsed)
+        and data.get("rendered") == claim.statement
+        and claim.statement in (render_certificates(parsed), render_certificates(parsed, models))
     )
 
 

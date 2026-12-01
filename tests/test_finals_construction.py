@@ -257,3 +257,42 @@ def test_bare_direction_needs_exact_source_count_and_single_domain(quote, expect
     boxes = Domain(name="boxes", lower=1, upper=3)
     assert fragment.economics([crates]).objective == expected
     assert fragment.economics([crates, boxes]).objective == "minimize"
+
+
+@pytest.mark.parametrize(("quantifier", "old", "expected"), [
+    ("at least", ["le(crates*rate, limit)", "le(crates, limit/rate)"], "19<=6*crates"),
+    ("at most", ["ge(crates*rate, limit)", "ge(crates, limit/rate)"], "6*crates<=19"),
+])
+def test_grounded_threshold_repair_keeps_unrelated_guards(quantifier, old, expected):
+    from crewforge.core.collaborative import Foundation, repair_linear_threshold
+    from crewforge.tools.discrete import render_certificates
+
+    source = f"The truck requires {quantifier} 19 bundles. Each crate contains 6 bundles."
+    unrelated = "Use only an even number of crates."
+    frame = Foundation.model_validate(foundation() | {
+        "domains": [{"name": "crates", "lower": 0, "upper": 8}],
+        "parameters": [
+            {"name": "rate", "value": "6", "source": "user_prompt", "quote": "6"},
+            {"name": "limit", "value": "19", "source": "user_prompt", "quote": "19"},
+        ],
+    })
+    fragment = ConstraintFragment(grounded_constraints=[
+        {"expression": expression, "evidence": {"source": "user_prompt", "exact_text": text}}
+        for expression, text in [*((e, source) for e in old), ("crates<=8", unrelated)]
+    ])
+    sources = {"user_prompt": source + " " + unrelated}
+    revised = repair_linear_threshold(fragment, frame, sources)
+    assert [c.expression for c in revised.grounded_constraints] == [expected, "crates<=8"]
+    assert not repair_linear_threshold(fragment, frame, {"user_prompt": "Wrong source."})
+    assert not repair_linear_threshold(fragment, frame, {
+        "user_prompt": source + " " + source.replace("19", "20"),
+    })
+    program = Compiler(frame.domains, {}, []).program(
+        frame.domains, [expected, "crates<=8"], "crates",
+        "min" if quantifier == "at least" else "max",
+    )
+    cert = enumerate_discrete(program)
+    assert cert.points[0].objective == ("4" if quantifier == "at least" else "3")
+    answer = render_certificates([cert], [program])
+    if quantifier == "at least":
+        assert "4 crates" in answer and "3 × 6 = 18, below 19" in answer

@@ -149,7 +149,7 @@ class SearchCandidate:
     def render(self, *, memo: bool = True) -> str:
         if self.portfolio is not None:
             return render_portfolio(self.portfolio, self.memo if memo else "")
-        return render_certificates(self.certificates)
+        return render_certificates(self.certificates, self.proposal.programs)
 
     def snapshot(self) -> dict:
         return {
