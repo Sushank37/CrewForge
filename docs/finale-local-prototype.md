@@ -42,3 +42,20 @@ Connect a Streamable HTTP MCP client to `http://127.0.0.1:18732/mcp`. Discover
 the tools, submit with `run_task`, poll with `get_task_status` and inspect the
 answer and contributions using `get_task_result` and `get_task_trace`. To
 compare, send identical text and ordered documents to `run_single_agent`.
+
+## Document reasoning and time limits
+
+With both experimental options enabled, the ordinary Lead planner describes each
+assignment and its requested outputs once. The runtime assigns identifiers and
+validates the checklist and dependencies. The scheduler limits simultaneous work
+to available model slots. A document-reading specialist can select numbered
+passages from short, supplied records. Each selection becomes a proposal with
+the original evidence identifier and excerpt. The reviewer checks whether the
+selected passage actually supports the finding. Longer records, calculations
+and assignments that need peer inputs continue through the full worker contract.
+
+The experimental single-agent control uses one deadline for its initial draft,
+tool follow-ups and refinement. A timeout during refinement preserves the last
+draft as partial and records the interruption. For paired testing, leave
+`baseline_max_output_tokens` unset to apply the shared per-call output limit
+without adding a second aggregate ceiling on the baseline's refinement rounds.

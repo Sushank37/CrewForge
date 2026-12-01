@@ -121,8 +121,12 @@ class ObjectiveFragment(_Contract):
     evidence: Quotation
 
     def economics(self) -> Economics:
+        # Some solvers repeat the direction before a valid mathematical expression.
+        # Strip only an explicit, matching keyword. Compilation still validates the operand.
+        word = "maximize" if self.direction == "max" else "minimize"
+        expression = re.sub(rf"^{word}\s+", "", self.objective.strip(), flags=re.I)
         return Economics(
-            formulas=[], columns=[], objective=self.objective, direction=self.direction,
+            formulas=[], columns=[], objective=expression, direction=self.direction,
         )
 
 
@@ -300,7 +304,8 @@ class ArtifactWorker:
                 instructions = (
                     "Translate each operational restriction into one exact Boolean expression. "
                     "Use the supplied domain names. Domain bounds and integrality already apply. "
-                    "For each constraint quote the original phrase that requires it. "
+                    "Translate resource limits as usage per choice times quantity <= availability. "
+                    "Include every limiting resource once. Quote the phrase requiring it. "
                     "Omit constraints with no source. An unconstrained model has an empty list."
                 )
             elif schema is Economics:
@@ -308,7 +313,8 @@ class ArtifactWorker:
                 instructions = (
                     "Write the score or cost of ONE assignment, using the domain names. The engine "
                     "enumerates choices, so leave maximization or minimization to the separate "
-                    "direction. Quote the source text defining the objective or its coefficients."
+                    "direction. For a count x, write x. For a weighted score, write the sum. "
+                    "Quote the source text defining the objective or its coefficients."
                 )
         result = await self.solver.executor.execute_structured(
             run_id=self.workspace.run_id, actor=agent.agent_id, operation=f"v62_{kind}",

@@ -114,3 +114,128 @@ async def test_review_marks_requested_explanation_missing(tmp_path):
     assert not result.verification.answer_complete
     assert "units=4" in result.answer
     assert result.verification.requirements_answered == 1
+
+
+@pytest.mark.parametrize(("expression", "direction", "valid"), [
+    ("maximize parcels", "max", True), ("MINIMIZE  (2*parcels)", "min", True),
+    ("minimize parcels", "max", False), ("maximize", "max", False),
+    ("maximize unknown", "max", False), ("maximize parcels()", "max", False),
+])
+def test_direction_prefix_requires_an_explicit_compatible_expression(expression, direction, valid):
+    fragment = ObjectiveFragment(objective=expression, direction=direction,
+                                 evidence={"source": "user_prompt", "exact_text": "parcels"})
+    domains = [Domain(name="parcels", lower=1, upper=3)]
+    def compile_objective():
+        return Compiler(domains, {}, []).program(domains, [], fragment.economics().objective,
+                                                 direction)
+    if valid:
+        assert enumerate_discrete(compile_objective()).points[0].status == "proven_optimal"
+    else:
+        with pytest.raises(ValueError):
+            compile_objective()
+
+
+def test_reading_attaches_exact_selected_passages_and_rejects_invalid_indices():
+    from crewforge.core.worker import DocumentReading, _source_passages
+    from crewforge.schemas import Evidence
+
+    first = Evidence(run_id="r", source_ref="doc_1", source_type="external_retrieved",
+                     created_by="lead", excerpt="The west site is closed. East is open.",
+                     verified_in_input=True)
+    second = first.model_copy(update={"source_ref": "doc_2", "evidence_id": "evd_new",
+                                      "excerpt": "West is open on Sunday."})
+    unverified = first.model_copy(update={"verified_in_input": False})
+    passages = _source_passages([first, unverified, second])
+    reading = DocumentReading.model_validate({"findings": [
+        {"answer": "Sunday is an exception for West.", "passage_numbers": [3],
+         "deliverable_refs": ["deliv_1", "deliv_45"]},
+        {"answer": "A fabricated assertion.", "passage_numbers": [1, 0],
+         "deliverable_refs": ["deliv_1"]},
+    ]})
+    output = reading.proposals(passages, {"deliv_1"})
+    assert len(output.claims) == len(output.evidence_proposals) == 1
+    assert output.claims[0].evidence_indices == [0]
+    assert output.claims[0].requirement_refs == ["deliv_1"]
+    assert output.evidence_proposals[0].source_ref == "evd_new"
+    assert output.evidence_proposals[0].excerpt == second.excerpt
+    assert output.missing_information
+    assert _source_passages([first.model_copy(update={"excerpt": "A" * 361})]) == []
+
+
+@pytest.mark.parametrize("select_correct_passage", [True, False])
+async def test_document_finding_requires_independent_source_review(
+    tmp_path, select_correct_passage,
+):
+    from crewforge.config import CrewForgeSettings
+    from crewforge.core.budget import BudgetManager
+    from crewforge.core.orchestrator import NetworkRunner
+    from crewforge.core.planner import AssignmentPlan
+    from crewforge.core.retrieval import ReferenceDocument
+    from crewforge.core.worker import DocumentReading
+    from crewforge.schemas import (
+        CompletenessReviewOutput,
+        ReconciliationOutput,
+        ReviewerBatchOutput,
+        SpecialistOutput,
+        SynthesisOutput,
+    )
+    from crewforge.storage.database import Database
+    from tests.fake_provider import FakeProvider
+
+    settings = CrewForgeSettings(_env_file=None, db_path=tmp_path / "notes.db",
+                                 enable_v7_collaboration=True, enable_compact_construction=True,
+                                 max_revision_rounds=0, max_retries=0)
+    db = Database(settings.db_path)
+    await db.initialize()
+    statement = "The eastern cabinet contains the spare paper."
+    checked = []
+    def handler(prompt, model):
+        if model is AssignmentPlan:
+            return {"goal": "Locate the spare paper.", "assignments": [
+                {"role": "Archivist",
+                 "instruction": "Identify the storage cabinet.",
+                 "outputs": [{"text": "Locate the spare paper.", "kind": "explanation"}]},
+            ]}
+        if model is DocumentReading:
+            passages = json.loads(prompt)["passages"]
+            assert passages[0]["document"] == "doc_1"
+            index = next(p["number"] for p in passages if
+                         ("paper" in p["text"]) == select_correct_passage)
+            return {"findings": [{"answer": statement, "passage_numbers": [index],
+                                  "deliverable_refs": ["deliv_1"]}]}
+        if model is ReviewerBatchOutput:
+            # The opposite passage exists verbatim too. Its contents decide the verdict.
+            import re
+            reviewed = re.search(r"Claim (clm_\w+) \(version=(\d+)", prompt)
+            assert reviewed and statement in prompt
+            supported = bool(re.search(r"verified=True, reliability=\w+\]: Spare paper", prompt))
+            assert supported is select_correct_passage
+            reason = ("The cabinet record identifies the eastern cabinet."
+                      if supported else "The cited passage describes the western ink.")
+            checked.append(reason)
+            return {"verdicts": [{"claim_id": reviewed[1], "claim_version": int(reviewed[2]),
+                                  "decision": "approve" if supported else "reject",
+                                  "rationale": reason,
+                                  "covered_deliverable_refs": ["deliv_1"]
+                                  if supported else []}]}
+        if model is SpecialistOutput:
+            return {"findings": "No additional evidence.", "claims": []}
+        assert model in {ReconciliationOutput, CompletenessReviewOutput, SynthesisOutput}
+        return {}
+
+    try:
+        runner = NetworkRunner(provider=FakeProvider(handler=handler), database=db,
+                               budget_manager=BudgetManager(db, settings), settings=settings)
+        result = await runner.run(
+            "Where is the spare paper?", reference_documents=[ReferenceDocument(
+                doc_id="doc_1", source_ref="doc_1", title="Cabinet record",
+                content="Spare paper is stored in the eastern cabinet. Ink is in the western one.",
+            )],
+        )
+        assert checked
+        assert result.verification.answer_complete is select_correct_passage
+        assert (statement in result.answer) is select_correct_passage
+        if select_correct_passage:
+            assert result.verification.honesty_gate_passed
+    finally:
+        await db.close()

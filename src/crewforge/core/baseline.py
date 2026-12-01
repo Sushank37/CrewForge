@@ -17,7 +17,12 @@ from crewforge.core.collaborative import CollaborativeSolver
 from crewforge.core.competitive import CompetitiveSolver, use_discrete_path
 from crewforge.core.executor import ModelExecutor, RunDeadlineExceededError
 from crewforge.core.retrieval import LocalDocumentRetriever, ReferenceDocument
-from crewforge.providers.base import ModelProvider, ProviderError, ProviderResponseError
+from crewforge.providers.base import (
+    ModelProvider,
+    ProviderError,
+    ProviderResponseError,
+    ProviderTimeoutError,
+)
 from crewforge.providers.ollama_provider import OllamaProvider
 from crewforge.providers.openai_provider import OpenAIProvider
 from crewforge.schemas import (
@@ -177,6 +182,10 @@ class BaselineRunner:
         resolved_run_id = run_id or f"run_{uuid4().hex[:12]}"
         created_at = datetime.now(UTC)
         start_perf = time.perf_counter()
+        compact = (self._settings.enable_compact_construction
+                   and self._settings.enable_v7_collaboration)
+        deadline = time.monotonic() + self._settings.run_deadline_seconds if compact else None
+        parsed: BaselineModelOutput | None = None
 
         run_config = self._settings.to_run_config().model_copy(
             update={
@@ -296,6 +305,7 @@ class BaselineRunner:
                     system_prompt=BASELINE_SYSTEM_PROMPT,
                     max_output_tokens=self._settings.max_output_tokens,
                     timeout_seconds=self._settings.request_timeout_seconds,
+                    run_deadline_monotonic=deadline,
                 )
             except ProviderResponseError as exc:
                 if exc.code not in {"truncated_response", "incomplete_response"}:
@@ -325,6 +335,7 @@ class BaselineRunner:
                     system_prompt=BASELINE_SYSTEM_PROMPT,
                     max_output_tokens=self._settings.max_output_tokens,
                     timeout_seconds=self._settings.request_timeout_seconds,
+                    run_deadline_monotonic=deadline,
                 )
             last_returned_model = response.returned_model or response.model
             parsed = response.parsed
@@ -368,6 +379,7 @@ class BaselineRunner:
                         system_prompt=BASELINE_SYSTEM_PROMPT,
                         max_output_tokens=self._settings.max_output_tokens,
                         timeout_seconds=self._settings.request_timeout_seconds,
+                        run_deadline_monotonic=deadline,
                     )
                     parsed = followup_res.parsed
                     last_returned_model = followup_res.returned_model or last_returned_model
@@ -436,6 +448,7 @@ class BaselineRunner:
                         system_prompt=BASELINE_SYSTEM_PROMPT,
                         max_output_tokens=call_max_out,
                         timeout_seconds=self._settings.request_timeout_seconds,
+                        run_deadline_monotonic=deadline,
                     )
                     critique_out: BaselineCritiqueOutput = critique_res.parsed
                     last_returned_model = critique_res.returned_model or last_returned_model
@@ -453,7 +466,7 @@ class BaselineRunner:
                             tool_summaries.append(tool_record_to_dict(rec))
                         pending_tool_incorporation = True
 
-                    if self._settings.enable_v6_competitive_reasoning:
+                    if self._settings.enable_v6_competitive_reasoning or compact:
                         v6_unfinished = (
                             not critique_out.is_fully_satisfied
                             or bool(critique_out.unanswered_requirements)
@@ -538,6 +551,7 @@ class BaselineRunner:
                             system_prompt=BASELINE_SYSTEM_PROMPT,
                             max_output_tokens=self._settings.max_output_tokens,
                             timeout_seconds=self._settings.request_timeout_seconds,
+                            run_deadline_monotonic=deadline,
                         )
                         parsed = inc_res.parsed
                         last_returned_model = inc_res.returned_model or last_returned_model
@@ -677,10 +691,20 @@ class BaselineRunner:
             elapsed_ms = (time.perf_counter() - start_perf) * 1000.0
             safe_err = sanitize_error_message(str(exc))
             aggregated_usage = await self._db.aggregate_run_usage(resolved_run_id)
+            preserve_draft = compact and parsed is not None and isinstance(
+                exc, (ProviderTimeoutError, RunDeadlineExceededError)
+            )
             failed_result = RunResult(
                 run_id=resolved_run_id,
                 mode="baseline",
-                status=RunStatus.FAILED,
+                status=RunStatus.PARTIAL if preserve_draft else RunStatus.FAILED,
+                answer=parsed.answer if preserve_draft else "",
+                returned_model=last_returned_model if preserve_draft else None,
+                assumptions=parsed.assumptions if preserve_draft else [],
+                missing_information=parsed.missing_information if preserve_draft else [],
+                verification=VerificationSummary(
+                    execution_completed=False, answer_complete=False, release_checks_executed=False,
+                ) if preserve_draft else None,
                 prompt=cleaned_prompt,
                 provider=self._provider.provider_name,
                 model=self._provider.model_name,

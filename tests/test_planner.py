@@ -282,3 +282,43 @@ async def test_planner_repairs_once_and_generates_dynamic_teams(tmp_path: Path) 
         assert [a.role for a in sys_plan.agents] == ["Distributed Systems Architect"]
     finally:
         await db.close()
+
+
+async def test_compact_planner_repairs_forward_reference_and_persists_checklist(tmp_path):
+    from crewforge.core.planner import AssignmentPlan
+
+    settings = _settings(tmp_path / "compact.sqlite", enable_v7_collaboration=True,
+                         enable_compact_construction=True)
+    db = Database(settings.db_path)
+    await db.initialize()
+    calls = 0
+
+    def handler(prompt, model):
+        nonlocal calls
+        assert model is AssignmentPlan
+        calls += 1
+        return {"goal": "Explain the change and advise the reader.", "assignments": [
+            {"role": "Archivist", "instruction": "Establish the change from the records.",
+             "outputs": [{"text": "Identify what changed", "kind": "comparison"}],
+             "prerequisite_assignments": []},
+            {"role": "Advisor", "instruction": "Use the change to recommend the next action.",
+             "outputs": [{"text": "Explain the effect", "kind": "explanation"},
+                         {"text": "Recommend the next action", "kind": "recommendation"}],
+             "prerequisite_assignments": [2 if calls == 1 else 1]},
+        ]}
+
+    try:
+        runner = LeadPlanner(database=db, settings=settings, executor=ModelExecutor(
+            provider=FakeProvider(handler=handler, max_retries=0), database=db,
+            settings=settings, budget_manager=BudgetManager(db, settings),
+        ))
+        await db.create_run("compact_run", "network", "Advise me", settings.to_run_config())
+        plan = await runner.create_plan(run_id="compact_run", user_prompt="Advise me")
+        assert calls == 2
+        assert plan.tasks[1].depends_on == [plan.tasks[0].task_id]
+        assert [d.requirement_ref for d in plan.deliverables] == ["req_1", "req_2", "req_3"]
+        assert plan.deliverables[-1].kind == "recommendation"
+        trace = await db.get_run_trace("compact_run")
+        assert trace.plan == plan
+    finally:
+        await db.close()

@@ -611,6 +611,9 @@ class NetworkRunner:
                 original_prompt=cleaned_prompt,
                 plan=plan,
                 reserve_synthesis_calls=reserve_mandatory,
+                max_parallel_tasks=(self._settings.effective_max_concurrency
+                                    if self._settings.enable_compact_construction
+                                    and self._settings.enable_v7_collaboration else None),
                 run_deadline_monotonic=run_deadline_monotonic,
             )
 

@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 from collections import deque
+from typing import Literal
 from uuid import uuid4
+
+from pydantic import BaseModel, Field
 
 from crewforge.config import CrewForgeSettings
 from crewforge.core.executor import ModelExecutor
@@ -17,7 +20,10 @@ from crewforge.schemas import (
     AgentSpec,
     ExecutionEvent,
     ExecutionPlan,
+    PlannedAgentSpec,
+    PlannedTaskSpec,
     PlannerOutput,
+    RequirementDeliverable,
     TaskSpec,
     TaskStatus,
 )
@@ -30,6 +36,57 @@ class PlanValidationError(Exception):
     def __init__(self, errors: list[str]) -> None:
         self.errors = errors
         super().__init__("; ".join(errors))
+
+
+class RequestedOutput(BaseModel):
+    text: str = Field(min_length=1, max_length=600)
+    kind: Literal["calculation", "comparison", "explanation", "recommendation", "conditional"]
+
+
+class Assignment(BaseModel):
+    role: str = Field(min_length=1, max_length=120)
+    instruction: str = Field(min_length=1, max_length=1200)
+    outputs: list[RequestedOutput] = Field(min_length=1, max_length=16)
+    prerequisite_assignments: list[int] = Field(default_factory=list, max_length=16)
+
+
+class AssignmentPlan(BaseModel):
+    """Small models describe the work once. The application supplies all cross-references."""
+
+    goal: str = Field(min_length=1, max_length=500)
+    assignments: list[Assignment] = Field(min_length=1, max_length=16)
+
+    def materialize(self) -> PlannerOutput:
+        agents = []
+        tasks = []
+        checklist = []
+        for number, assignment in enumerate(self.assignments, start=1):
+            if any(dep < 1 or dep >= number for dep in assignment.prerequisite_assignments):
+                raise PlanValidationError(["Prerequisites must be earlier 1-based assignments."])
+            role, task = f"a{number}", f"t{number}"
+            agents.append(PlannedAgentSpec(
+                agent_ref=role, role=assignment.role, instructions=assignment.instruction,
+            ))
+            outputs = [output.text for output in assignment.outputs]
+            tasks.append(PlannedTaskSpec(
+                task_ref=task, assigned_agent_ref=role, title=assignment.role,
+                description=assignment.instruction, expected_deliverables=outputs,
+                acceptance_criteria=outputs,
+                depends_on=[f"t{dep}" for dep in assignment.prerequisite_assignments],
+            ))
+            for output in assignment.outputs:
+                index = len(checklist) + 1
+                if index > 48:
+                    raise PlanValidationError(["At most 48 independently reviewable outputs."])
+                checklist.append(RequirementDeliverable(
+                    deliverable_id=f"deliv_{index}", requirement_ref=f"req_{index}",
+                    task_ref=task, text=output.text, kind=output.kind,
+                ))
+        requested = [item.text for item in checklist]
+        return PlannerOutput(
+            goal=self.goal, agents=agents, tasks=tasks, user_requirements=requested,
+            deliverables=checklist, acceptance_criteria=requested,
+        )
 
 
 def validate_and_materialize_plan(
@@ -229,6 +286,21 @@ class LeadPlanner:
             max_tasks=self._settings.effective_max_tasks,
             allowed_capabilities=self._settings.allowed_capabilities,
         )
+        schema: type[PlannerOutput] | type[AssignmentPlan] = PlannerOutput
+        if self._settings.enable_compact_construction and self._settings.enable_v7_collaboration:
+            schema = AssignmentPlan
+            limit = min(self._settings.effective_max_tasks, self._settings.effective_max_workers)
+            system_prompt = (
+                f"Plan a direct answer using 1 to {limit} specialist assignments. Use one for "
+                "a lookup and its explanation from the same records. A role is an occupation. "
+                "Each assignment has role, instruction, outputs and prerequisite_assignments. "
+                "Each output has text and kind. Write each requested result as "
+                "a question or instruction, without supplying the answer. List each reason or "
+                "uncertainty once in outputs. Split compound questions. Input facts are evidence. "
+                "Include a prerequisite only when an earlier specialist's answer is needed, "
+                "using 1-based positions. Review and synthesis already run automatically. "
+                "Keep each instruction and output brief."
+            )
         planner_prompt = build_planner_user_prompt(user_prompt)
 
         previous_raw_json = ""
@@ -240,14 +312,15 @@ class LeadPlanner:
                 actor="lead",
                 operation="planner",
                 prompt=planner_prompt,
-                response_model=PlannerOutput,
+                response_model=schema,
                 system_prompt=system_prompt,
                 run_deadline_monotonic=run_deadline_monotonic,
             )
             previous_raw_json = res.raw_text
             plan = validate_and_materialize_plan(
                 run_id=run_id,
-                raw_plan=res.parsed,
+                raw_plan=(res.parsed.materialize()
+                          if isinstance(res.parsed, AssignmentPlan) else res.parsed),
                 settings=self._settings,
             )
         except (PlanValidationError, ProviderResponseError) as exc:
@@ -274,13 +347,14 @@ class LeadPlanner:
                 operation="plan_repair",
                 reserve_calls_after=2 + int(self._settings.enable_independent_review),
                 prompt=repair_prompt,
-                response_model=PlannerOutput,
+                response_model=schema,
                 system_prompt=system_prompt,
                 run_deadline_monotonic=run_deadline_monotonic,
             )
             plan = validate_and_materialize_plan(
                 run_id=run_id,
-                raw_plan=repair_res.parsed,
+                raw_plan=(repair_res.parsed.materialize()
+                          if isinstance(repair_res.parsed, AssignmentPlan) else repair_res.parsed),
                 settings=self._settings,
             )
             await self._db.append_event(

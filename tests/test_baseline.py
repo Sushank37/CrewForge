@@ -93,3 +93,39 @@ async def test_baseline_records_provider_failure_in_trace(tmp_path: Path) -> Non
         assert trace.budget_reservations[0]["status"] == "unknown"
     finally:
         await db.close()
+
+
+async def test_compact_baseline_deadline_preserves_last_draft_and_usage(tmp_path, monkeypatch):
+    from crewforge.core.baseline import BaselineModelOutput
+    from crewforge.core.executor import RunDeadlineExceededError
+
+    settings = CrewForgeSettings(_env_file=None, db_path=tmp_path / "draft.sqlite",
+                                 enable_compact_construction=True, enable_v7_collaboration=True)
+    db = Database(settings.db_path)
+    await db.initialize()
+    try:
+        def handler(prompt, schema):
+            assert schema is BaselineModelOutput
+            return {"answer": "The meeting is in the annex."}
+
+        runner = BaselineRunner(provider=FakeProvider(handler=handler), database=db,
+                                budget_manager=BudgetManager(db, settings), settings=settings)
+        original = runner._executor.execute_structured
+        deadlines = []
+
+        async def expire_on_refinement(**kwargs):
+            deadlines.append(kwargs["run_deadline_monotonic"])
+            if len(deadlines) == 2:
+                raise RunDeadlineExceededError("Local deadline expired during refinement.")
+            return await original(**kwargs)
+
+        monkeypatch.setattr(runner._executor, "execute_structured", expire_on_refinement)
+        result = await runner.run("Where is the meeting?", compute_matched=True)
+        assert len(deadlines) == 2 and deadlines[0] is not None and deadlines[0] == deadlines[1]
+        assert result.status == RunStatus.PARTIAL
+        assert result.answer == "The meeting is in the annex."
+        assert result.verification.answer_complete is False
+        assert not result.verification.honesty_gate_passed
+        assert result.usage.model_calls == 1 and "deadline" in result.error
+    finally:
+        await db.close()
