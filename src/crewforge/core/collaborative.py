@@ -120,11 +120,23 @@ class ObjectiveFragment(_Contract):
     direction: Literal["min", "max"]
     evidence: Quotation
 
-    def economics(self) -> Economics:
+    def economics(self, domains: list[Domain] | None = None) -> Economics:
         # Some solvers repeat the direction before a valid mathematical expression.
         # Strip only an explicit, matching keyword. Compilation still validates the operand.
         word = "maximize" if self.direction == "max" else "minimize"
-        expression = re.sub(rf"^{word}\s+", "", self.objective.strip(), flags=re.I)
+        raw = self.objective.strip()
+        expression = re.sub(rf"^{word}\s+", "", raw, flags=re.I)
+        if raw.casefold() == word and domains and len(domains) == 1:
+            # A redundant direction token can be resolved only from an explicit count
+            # objective naming the sole domain. All other objectives need an expression.
+            name = domains[0].name
+            phrase = re.escape(name.replace("_", " "))
+            if re.fullmatch(
+                rf"{word} the (?:integer )?(?:count|number) of {phrase}"
+                r"(?: (?:bought|purchased|chosen|selected|required))?[.!]?",
+                self.evidence.exact_text.strip(), flags=re.I,
+            ):
+                expression = name
         return Economics(
             formulas=[], columns=[], objective=expression, direction=self.direction,
         )
@@ -426,7 +438,8 @@ class ArtifactWorker:
             for index, quote in enumerate(quotations):
                 if quote.exact_text not in self.sources.get(quote.source, ""):
                     raise ValueError(f"{kind} evidence[{index}] needs an exact source quotation.")
-            return value.economics() if isinstance(value, ObjectiveFragment) else value.operations()
+            return (value.economics(self.foundation.domains)
+                    if isinstance(value, ObjectiveFragment) else value.operations())
         return value
 
     def _stored_component(self, name, record):

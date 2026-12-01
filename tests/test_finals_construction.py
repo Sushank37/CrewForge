@@ -239,3 +239,19 @@ async def test_document_finding_requires_independent_source_review(
             assert result.verification.honesty_gate_passed
     finally:
         await db.close()
+
+
+@pytest.mark.parametrize(("quote", "expected"), [
+    ("Minimize the number of crates purchased.", "crates"),
+    ("Maximize the number of crates purchased.", "minimize"),
+    ("Minimize the total charge for crates purchased.", "minimize"),
+    ("Minimize the number of boxes purchased.", "minimize"),
+    ("Minimize the number of crates plus boxes.", "minimize"),
+])
+def test_bare_direction_needs_exact_source_count_and_single_domain(quote, expected):
+    fragment = ObjectiveFragment(objective="minimize", direction="min",
+                                 evidence={"source": "user_prompt", "exact_text": quote})
+    crates = Domain(name="crates", lower=1, upper=3)
+    boxes = Domain(name="boxes", lower=1, upper=3)
+    assert fragment.economics([crates]).objective == expected
+    assert fragment.economics([crates, boxes]).objective == "minimize"
