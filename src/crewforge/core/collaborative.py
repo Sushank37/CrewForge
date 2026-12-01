@@ -542,6 +542,17 @@ class ArtifactWorker:
                 value = await self._ask(agent, kind + "_revision", _COMPONENTS[kind],
                                         context, deadline)
             else:
+                if kind == "operations" and isinstance(value, ConstraintFragment):
+                    normalized = repair_linear_threshold(value, self.foundation, self.sources)
+                    if normalized is not None:
+                        self._check_piece(kind, normalized)
+                        await self.solver._event(
+                            plan.run_id, agent.agent_id, "artifact_threshold_corrected", {
+                                "task_id": task.task_id, "original": value.model_dump(mode="json"),
+                                "replacement": normalized.model_dump(mode="json"),
+                            },
+                        )
+                        value = normalized
                 await self._publish(kind, task, value, deps, plan)
                 return
 

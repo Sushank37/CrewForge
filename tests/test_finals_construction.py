@@ -296,3 +296,35 @@ def test_grounded_threshold_repair_keeps_unrelated_guards(quantifier, old, expec
     answer = render_certificates([cert], [program])
     if quantifier == "at least":
         assert "4 crates" in answer and "3 × 6 = 18, below 19" in answer
+
+
+async def test_reversed_threshold_is_corrected_before_first_independent_audit(tmp_path):
+    source = "The hall needs at least 17 litres. Each jug provides 5 litres."
+    quote = {"source": "user_prompt", "exact_text": source}
+
+    def handler(prompt, schema):
+        if schema is ConstructionPlan:
+            return simple_plan() | {
+                "requirements": ["Minimum jug count", "Why one fewer is infeasible"],
+                "domains": [{"name": "jugs", "lower": 0, "upper": 6}],
+            }
+        if schema is ConstraintFragment:
+            return {"grounded_constraints": [
+                {"expression": "jugs*5<=17", "evidence": quote},
+                {"expression": "jugs<=17/5", "evidence": quote},
+            ]}
+        if schema is ObjectiveFragment:
+            return {"objective": "jugs", "direction": "min", "evidence": quote}
+        assert schema is ModelAudit
+        assert "17<=5*jugs" in prompt and "proven optimum 4" in prompt
+        assert "3 × 5 = 15, below 17" in prompt
+        return approval(count=2) | {"sources": [quote]}
+
+    result, trace, _ = await drive(tmp_path, handler, v7=True, compact=True, prompt=(
+        source + " Minimize the integer number of jugs and explain why one fewer is infeasible."
+    ))
+    assert result.verification.answer_complete and result.verification.honesty_gate_passed
+    assert "Minimum: 4 jugs" in result.answer and "3 × 5 = 15, below 17" in result.answer
+    corrections = [e for e in trace.events if e.event_type == "artifact_threshold_corrected"]
+    assert len(corrections) == 1
+    assert len(corrections[0].payload["replacement"]["grounded_constraints"]) == 1
