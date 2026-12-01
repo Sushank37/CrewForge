@@ -612,7 +612,7 @@ async def test_document_reconciliation_recovers_only_open_deliverables(tmp_path,
 
     settings = CrewForgeSettings(_env_file=None, db_path=tmp_path / "documents.sqlite",
                                  enable_v7_collaboration=True, enable_compact_construction=True,
-                                 max_retries=0)
+                                 max_retries=0, document_worker_max_partitions=1)
     db = Database(settings.db_path)
     await db.initialize()
     left = "The west parcel may be handed over because its authorization is signed."

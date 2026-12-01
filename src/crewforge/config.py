@@ -143,9 +143,11 @@ class CrewForgeSettings(BaseSettings):
     max_output_tokens: int = Field(default=1024, ge=1, le=128000)
     structured_recovery_max_output_tokens: int = Field(
         default=8192, ge=1, le=128000,
-        description="Hard ceiling for the one structured output-limit recovery attempt.",
+        description="Hard ceiling for structured output-limit recovery attempts.",
     )
 
+    structured_recovery_max_attempts: int = Field(default=2, ge=0, le=4)
+    document_worker_max_partitions: int = Field(default=3, ge=1, le=8)
     planner_max_output_tokens: int | None = Field(default=None, ge=1, le=128000)
     worker_max_output_tokens: int | None = Field(default=None, ge=1, le=128000)
     review_max_output_tokens: int | None = Field(default=None, ge=1, le=128000)
@@ -289,11 +291,17 @@ class CrewForgeSettings(BaseSettings):
         override: int | None = None
         if operation in {"planner", "plan_repair"}:
             override = self.planner_max_output_tokens
-        elif operation in {"worker", "worker_followup", "requirement_recovery"}:
+        elif operation in {
+            "worker", "worker_full_tools", "worker_document_salvage", "worker_followup",
+            "requirement_recovery",
+        }:
             override = self.worker_max_output_tokens
-        elif operation in {"review", "review_evidence", "review_consistency"}:
+        elif operation in {
+            "review", "review_evidence", "review_consistency", "review_conflicts",
+            "coverage_review", "document_answer_audit",
+        }:
             override = self.review_max_output_tokens
-        elif operation == "revision":
+        elif operation in {"revision", "document_atom_repair"}:
             override = self.revision_max_output_tokens
         elif operation == "synthesis":
             override = self.synthesis_max_output_tokens

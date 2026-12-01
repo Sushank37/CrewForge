@@ -82,6 +82,7 @@ class ModelExecutor:
         timeout_seconds: float | None = None,
         reserve_calls_after: int = 0,
         expand_truncated_output: bool = True,
+        reserve_calls_on_recovery: int = 0,
         run_deadline_monotonic: float | None = None,
     ) -> StructuredGenerationResult[T]:
         """Run a structured generation call with per-attempt reservation and bounded retries."""
@@ -92,14 +93,17 @@ class ModelExecutor:
 
         attempt_index = 0
         transport_retries = 0
-        expanded_output = False
+        output_expansions = 0
         while True:
-            if reserve_calls_after:
+            reserved_calls = reserve_calls_after + (
+                reserve_calls_on_recovery if output_expansions else 0
+            )
+            if reserved_calls:
                 usage = await self._db.get_budget_summary(run_id)
                 remaining = (
                     self._settings.max_model_calls_per_run - int(usage["run_committed_calls"])
                 )
-                if remaining <= reserve_calls_after:
+                if remaining <= reserved_calls:
                     raise BudgetExceededError("Remaining calls reserved for review or synthesis.")
             attempt_timeout = self._effective_timeout(timeout_seconds, run_deadline_monotonic)
             reservation: BudgetReservation = await self._budget.reserve_call(
@@ -187,6 +191,7 @@ class ModelExecutor:
                         message=f"Completed {operation} attempt #{attempt_index + 1}.",
                         payload={
                             "operation": operation,
+                            "response_schema": response_model.__name__,
                             "attempt": attempt_index + 1,
                             "provider": response.provider,
                             "model": response.model,
@@ -274,7 +279,7 @@ class ModelExecutor:
                 elapsed_ms = (time.perf_counter() - attempt_start) * 1000.0
                 total_retries = attempt_index + max(0, int(err.retries_attempted))
                 err.retries_attempted = total_retries
-                if expanded_output:
+                if output_expansions:
                     err.response_metadata["output_expansion_attempted"] = True
                 await self._budget.reconcile_failure(
                     reservation,
@@ -294,8 +299,10 @@ class ModelExecutor:
                         payload={
                             **err.to_dict(),
                             "operation": operation,
+                            "response_schema": response_model.__name__,
                             "attempt": attempt_index + 1,
                             "effective_max_output_tokens": bounded_out,
+                            "latency_ms": elapsed_ms,
                         },
                     )
                 )
@@ -304,21 +311,22 @@ class ModelExecutor:
                 limit = min(self._settings.structured_recovery_max_output_tokens, bounded_out * 2)
                 if (
                     expand_truncated_output and err.code == "truncated_response"
-                    and not expanded_output
+                    and output_expansions < self._settings.structured_recovery_max_attempts
                     and bounded_out < limit
                 ):
-                    expanded_output = True
+                    output_expansions += 1
                     await self._db.append_event(ExecutionEvent(
                         run_id=run_id, actor=actor, event_type="truncation_recovery_attempted",
                         message="Retrying a truncated structured response with a larger limit.",
                         payload={"operation": operation, "previous_max_output_tokens": bounded_out,
-                                 "max_output_tokens": limit},
+                                 "max_output_tokens": limit, "rung": output_expansions},
                     ))
                     bounded_out = limit
-                    system_prompt = (system_prompt or "") + (
-                        "\nTRUNCATION RECOVERY: Return a complete, compact structured response. "
-                        "Preserve each required result and its supporting evidence."
-                    )
+                    if output_expansions == 1:
+                        system_prompt = (system_prompt or "") + (
+                            "\nTRUNCATION RECOVERY: Return a complete, compact response with "
+                            "each required result and its supporting evidence."
+                        )
                     attempt_index += 1
                     continue
                 if not err.retryable or transport_retries >= max_retries:

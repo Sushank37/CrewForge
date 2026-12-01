@@ -1,5 +1,6 @@
 """Scripted failure and negative controls for the ordinary network release path."""
 
+import asyncio
 import json
 import re
 
@@ -12,7 +13,12 @@ from crewforge.core.planner import DocumentPlan
 from crewforge.core.retrieval import ReferenceDocument
 from crewforge.core.reviewer import DocumentReview
 from crewforge.core.synthesis import DocumentAnswerAudit
-from crewforge.core.worker import DocumentReading, records_style_request
+from crewforge.core.worker import (
+    DocumentReading,
+    IndexedDocumentReading,
+    IndexedDocumentSalvage,
+    records_style_request,
+)
 from crewforge.providers.base import ProviderResponseError
 from crewforge.schemas import (
     ClaimCategory,
@@ -20,6 +26,7 @@ from crewforge.schemas import (
     ReviewerBatchOutput,
     RevisionOutput,
     SpecialistOutput,
+    UsageMetrics,
 )
 from crewforge.storage.database import Database
 from tests.fake_provider import FakeProvider
@@ -36,7 +43,7 @@ async def test_record_atoms_survive_schema_conflicts_and_are_audited(
     settings = CrewForgeSettings(
         _env_file=None, db_path=tmp_path / "runs.sqlite",
         enable_v7_collaboration=True, enable_compact_construction=True,
-        max_retries=0, separate_review_dimensions=False,
+        max_retries=0, separate_review_dimensions=False, document_worker_max_partitions=1,
     )
     records = [
         ("Routing rule", "A supervisor may delegate to an engineer by a signed amendment."),
@@ -237,11 +244,12 @@ async def test_illustrative_math_repairs_undefined_binding_and_rejects_factual_r
 
 
 @pytest.mark.asyncio
-async def test_structured_output_limit_retries_once_even_with_zero_transport_retries(tmp_path):
+async def test_structured_output_ladder_recovers_reasoning_heavy_calls(tmp_path):
     from crewforge.core.executor import ModelExecutor
 
     settings = CrewForgeSettings(_env_file=None, db_path=tmp_path / "limit.sqlite",
-                                 max_retries=0, max_output_tokens=1700)
+                                 max_retries=0, max_output_tokens=1700,
+                                 structured_recovery_max_output_tokens=3000)
     attempts = 0
 
     class RecordingProvider(FakeProvider):
@@ -254,9 +262,14 @@ async def test_structured_output_limit_retries_once_even_with_zero_transport_ret
     def handler(_, model):
         nonlocal attempts
         attempts += 1
-        if attempts == 1:
-            raise ProviderResponseError("max_output_tokens", code="truncated_response",
-                                        provider="fake", model="fake-model")
+        if attempts <= 2:
+            cap = (850, 1700)[attempts - 1]
+            raise ProviderResponseError(
+                "max_output_tokens", code="truncated_response", provider="fake", model="fake-model",
+                usage=UsageMetrics(input_tokens=300, output_tokens=cap, reasoning_tokens=cap - 50,
+                                   total_tokens=300 + cap, usage_reported=True),
+                billing_outcome="billed",
+            )
         assert model is DocumentPlan
         return {"deliverables": ["Determine eligibility"]}
 
@@ -274,7 +287,11 @@ async def test_structured_output_limit_retries_once_even_with_zero_transport_ret
             response_model=DocumentPlan, max_output_tokens=850,
         )
         assert result.parsed.deliverables == ["Determine eligibility"]
-        assert provider.caps == [850, 1700]
+        assert provider.caps == [850, 1700, 3000]
+        trace = await db.get_run_trace("truncation")
+        failures = [e.payload for e in trace.events if e.event_type == "model_call_failed"]
+        assert [event["usage"]["reasoning_tokens"] for event in failures] == [800, 1650]
+        assert [event["response_schema"] for event in failures] == ["DocumentPlan"] * 2
     finally:
         await db.close()
 
@@ -291,7 +308,7 @@ async def test_whole_answer_audit_requests_only_missing_atom(tmp_path):
     settings = CrewForgeSettings(
         _env_file=None, db_path=tmp_path / "calibration.sqlite",
         enable_v7_collaboration=True, enable_compact_construction=True,
-        separate_review_dimensions=False, max_retries=0,
+        separate_review_dimensions=False, max_retries=0, document_worker_max_partitions=1,
     )
     sources = [
         "A borrowed gauge needs a current calibration and a supervisor's counter-entry.",
@@ -358,3 +375,98 @@ def test_worker_prompt_has_no_case_specific_reconciliation_instruction():
     prompt_source = path.read_text().casefold()
     assert "roster eligibility from signatures" not in prompt_source
     assert "crates" not in prompt_source and "humidity" not in prompt_source
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("salvage_succeeds", [False, True])
+async def test_grouped_document_workers_run_concurrently_and_salvage(tmp_path, salvage_succeeds):
+    settings = CrewForgeSettings(
+        _env_file=None, db_path=tmp_path / "partitioned.sqlite",
+        enable_v7_collaboration=True, enable_compact_construction=True,
+        max_concurrency=2, max_retries=0, separate_review_dimensions=False,
+        max_output_tokens=1000, worker_max_output_tokens=200,
+        structured_recovery_max_output_tokens=800,
+    )
+    requirements = ["Resolve the North dispatch", "Resolve the South dispatch"]
+    north = "North may dispatch because the release is signed."
+    south = "South may not dispatch because no signed release exists."
+    entered = set()
+    ready = asyncio.Event()
+    caps = []
+    passage_snapshots = []
+
+    class ConcurrentProvider(FakeProvider):
+        async def generate_structured(self, prompt, response_model, **kwargs):
+            if response_model is IndexedDocumentReading:
+                ctx = json.loads(prompt)
+                ref, = ctx["deliverables"]
+                passage_snapshots.append(ctx["passages"])
+                entered.add(ref)
+                if len(entered) == 2:
+                    ready.set()
+                await asyncio.wait_for(ready.wait(), timeout=2)
+                if ref == "deliv_2":
+                    caps.append(kwargs["max_output_tokens"])
+            return await super().generate_structured(prompt, response_model, **kwargs)
+
+    def truncation():
+        return ProviderResponseError(
+            "max_output_tokens", code="truncated_response", provider="fake", model="fake-model",
+        )
+
+    def handler(prompt, model):
+        if model is DocumentPlan:
+            return {"deliverables": requirements}
+        context = json.loads(prompt)
+        if model is IndexedDocumentReading:
+            if list(context["deliverables"]) == ["deliv_2"]:
+                return truncation()
+            return {"groups": [{"deliverable": "deliv_1",
+                                "atoms": [{"text": north, "passages": [1, 2]}]}]}
+        if model is IndexedDocumentSalvage:
+            assert context["deliverable"] == requirements[1]
+            return {"atoms": [{"text": south, "passages": [1, 3]}]} if salvage_succeeds else (
+                truncation()
+            )
+        if model is DocumentReview:
+            return {"checks": [
+                {"claim": c["claim"], "supported": True, "covers": c["deliverables"]}
+                for c in context["claims"]
+            ]}
+        assert model is DocumentAnswerAudit
+        assert {item["text"] for item in context["answer"]} == (
+            {north, south} if salvage_succeeds else {north}
+        )
+        return {
+            "safe": True, "complete": salvage_succeeds,
+            "covered_deliverable_ids": ["deliv_1", "deliv_2"] if salvage_succeeds else ["deliv_1"],
+            "reason": "Checked against the policy and register.",
+        }
+
+    db = Database(settings.db_path)
+    try:
+        await db.initialize()
+        runner = NetworkRunner(
+            provider=ConcurrentProvider(handler=handler), database=db,
+            budget_manager=BudgetManager(db, settings), settings=settings,
+        )
+        result = await runner.run(
+            "Use the attached register to determine which dispatches may proceed.",
+            reference_documents=[
+                ReferenceDocument(
+                    doc_id="doc_1", source_ref="doc_1", title="Dispatch policy and register",
+                    content="Dispatch requires a signed release. North has a signed release. "
+                            "South has no signed release.",
+                )
+            ],
+        )
+        trace = await db.get_run_trace(result.run_id)
+    finally:
+        await db.close()
+    assert caps == [200, 400, 800]
+    assert len(trace.plan.agents) == 2 and len(trace.plan.tasks) == 2
+    assert all(p == passage_snapshots[0] for p in passage_snapshots)
+    assert north in result.answer and (south in result.answer) is salvage_succeeds
+    assert result.verification.answer_complete is salvage_succeeds
+    assert len([event for event in trace.events
+                if event.event_type == "document_worker_salvage"]) == 1

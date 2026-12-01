@@ -93,21 +93,29 @@ DOCUMENT_RECONCILER = "Record reconciler"
 
 
 class DocumentPlan(BaseModel):
-    """A single cross-source assignment answering the actual user obligations."""
+    """A checklist of cross-source obligations grouped into independent assignments."""
 
     deliverables: list[Annotated[str, StringConstraints(
         strip_whitespace=True, min_length=1, max_length=600,
     )]] = Field(min_length=1, max_length=8)
 
-    def materialize(self) -> PlannerOutput:
+    def materialize(self, max_partitions: int = 1) -> PlannerOutput:
+        count = min(max_partitions, len(self.deliverables))
+        width, extra = divmod(len(self.deliverables), count)
+        assignments = []
+        start = 0
+        for index in range(count):
+            stop = start + width + (index < extra)
+            assignments.append(Assignment(
+                role=DOCUMENT_RECONCILER,
+                instruction="Resolve only the assigned obligations against the supplied records.",
+                outputs=[RequestedOutput(text=text, kind="explanation")
+                         for text in self.deliverables[start:stop]],
+            ))
+            start = stop
         return AssignmentPlan(
             goal="Reconcile the supplied records and answer the request",
-            assignments=[Assignment(
-                role=DOCUMENT_RECONCILER,
-                instruction="Read the records together. Resolve applicability and conflicts.",
-                outputs=[RequestedOutput(text=text, kind="explanation")
-                         for text in self.deliverables],
-            )],
+            assignments=assignments,
         ).materialize()
 
 
@@ -295,6 +303,19 @@ class LeadPlanner:
         self._db = database
         self._settings = settings
 
+    def _materialize(
+        self, output: PlannerOutput | AssignmentPlan | DocumentPlan,
+    ) -> PlannerOutput:
+        if isinstance(output, DocumentPlan):
+            # Reserve the planner itself and four calls for verification and bounded repair.
+            partitions = min(
+                self._settings.document_worker_max_partitions,
+                self._settings.effective_max_workers, self._settings.effective_max_tasks,
+                max(1, self._settings.max_model_calls_per_run - 5),
+            )
+            return output.materialize(partitions)
+        return output.materialize() if isinstance(output, AssignmentPlan) else output
+
     async def create_plan(
         self,
         *,
@@ -352,9 +373,7 @@ class LeadPlanner:
             previous_raw_json = res.raw_text
             plan = validate_and_materialize_plan(
                 run_id=run_id,
-                raw_plan=(res.parsed.materialize()
-                          if isinstance(res.parsed, (AssignmentPlan, DocumentPlan))
-                          else res.parsed),
+                raw_plan=self._materialize(res.parsed),
                 settings=self._settings,
             )
         except (PlanValidationError, ProviderResponseError) as exc:
@@ -387,9 +406,7 @@ class LeadPlanner:
             )
             plan = validate_and_materialize_plan(
                 run_id=run_id,
-                raw_plan=(repair_res.parsed.materialize()
-                          if isinstance(repair_res.parsed, (AssignmentPlan, DocumentPlan))
-                          else repair_res.parsed),
+                raw_plan=self._materialize(repair_res.parsed),
                 settings=self._settings,
             )
             await self._db.append_event(
