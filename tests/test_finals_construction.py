@@ -2,7 +2,12 @@ import json
 
 import pytest
 
-from crewforge.core.collaborative import ConstraintFragment, ConstructionPlan, ObjectiveFragment
+from crewforge.core.collaborative import (
+    ConstraintFragment,
+    ConstructionPlan,
+    ObjectiveFragment,
+    ThresholdAudit,
+)
 from crewforge.core.competitive import ModelAudit
 from crewforge.tools.discrete import Domain, enumerate_discrete
 from crewforge.tools.model_construction import Compiler
@@ -298,7 +303,8 @@ def test_grounded_threshold_repair_keeps_unrelated_guards(quantifier, old, expec
         assert "4 crates" in answer and "3 × 6 = 18, below 19" in answer
 
 
-async def test_reversed_threshold_is_corrected_before_first_independent_audit(tmp_path):
+@pytest.mark.parametrize("accepted", [True, False])
+async def test_reversed_threshold_is_corrected_before_first_independent_audit(tmp_path, accepted):
     source = "The hall needs at least 17 litres. Each jug provides 5 litres."
     quote = {"source": "user_prompt", "exact_text": source}
 
@@ -315,16 +321,19 @@ async def test_reversed_threshold_is_corrected_before_first_independent_audit(tm
             ]}
         if schema is ObjectiveFragment:
             return {"objective": "jugs", "direction": "min", "evidence": quote}
-        assert schema is ModelAudit
+        assert schema is ThresholdAudit
         assert "17<=5*jugs" in prompt and "proven optimum 4" in prompt
         assert "3 × 5 = 15, below 17" in prompt
-        return approval(count=2) | {"sources": [quote]}
+        return {"verdict": "accept" if accepted else "reject",
+                "answered": [0, 1], "sources": [quote]}
 
     result, trace, _ = await drive(tmp_path, handler, v7=True, compact=True, prompt=(
         source + " Minimize the integer number of jugs and explain why one fewer is infeasible."
     ))
-    assert result.verification.answer_complete and result.verification.honesty_gate_passed
-    assert "Minimum: 4 jugs" in result.answer and "3 × 5 = 15, below 17" in result.answer
+    assert result.verification.answer_complete is accepted
+    assert result.verification.honesty_gate_passed is accepted
+    assert ("Minimum: 4 jugs" in result.answer) is accepted
+    assert ("3 × 5 = 15, below 17" in result.answer) is accepted
     corrections = [e for e in trace.events if e.event_type == "artifact_threshold_corrected"]
     assert len(corrections) == 1
     assert len(corrections[0].payload["replacement"]["grounded_constraints"]) == 1
