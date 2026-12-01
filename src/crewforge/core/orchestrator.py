@@ -589,8 +589,15 @@ class NetworkRunner:
                 ))
                 return result
 
+            compact = (self._settings.enable_compact_construction
+                       and self._settings.enable_v7_collaboration)
             planner_prompt = cleaned_prompt
-            if ingested_docs:
+            if ingested_docs and compact:
+                # Scope the question before the model sees candidate answers in the records.
+                # Specialists and reviewers still see the evidence they need.
+                refs = ", ".join(dict.fromkeys(e.source_ref for e in ingested_docs))
+                planner_prompt += f"\n\nThe following reference records are attached: {refs}."
+            elif ingested_docs:
                 doc_list = "\n".join(
                     f"- [{e.source_ref} | {e.evidence_id}]: {e.excerpt}" for e in ingested_docs
                 )
@@ -611,9 +618,7 @@ class NetworkRunner:
                 original_prompt=cleaned_prompt,
                 plan=plan,
                 reserve_synthesis_calls=reserve_mandatory,
-                max_parallel_tasks=(self._settings.effective_max_concurrency
-                                    if self._settings.enable_compact_construction
-                                    and self._settings.enable_v7_collaboration else None),
+                max_parallel_tasks=self._settings.effective_max_concurrency if compact else None,
                 run_deadline_monotonic=run_deadline_monotonic,
             )
 

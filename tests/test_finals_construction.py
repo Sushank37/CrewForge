@@ -191,6 +191,7 @@ async def test_document_finding_requires_independent_source_review(
     checked = []
     def handler(prompt, model):
         if model is AssignmentPlan:
+            assert "doc_1" in prompt and "eastern cabinet" not in prompt
             return {"goal": "Locate the spare paper.", "assignments": [
                 {"role": "Archivist",
                  "instruction": "Identify the storage cabinet.",
