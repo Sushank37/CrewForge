@@ -7,7 +7,7 @@ import re
 from dataclasses import dataclass, field
 from graphlib import TopologicalSorter
 
-from pydantic import BaseModel, Field, StrictInt
+from pydantic import BaseModel, Field, StrictInt, ValidationError, model_validator
 
 from crewforge.config import CrewForgeSettings
 from crewforge.core.budget import BudgetError
@@ -15,6 +15,7 @@ from crewforge.core.claim_graph import ClaimDependencyGraph
 from crewforge.core.executor import ModelExecutor, RunDeadlineExceededError
 from crewforge.core.planner import DOCUMENT_RECONCILER
 from crewforge.core.requirements import claim_addresses_kind, deliverable_lines
+from crewforge.core.retrieval import record_source
 from crewforge.providers.base import ProviderError
 from crewforge.schemas import (
     Claim,
@@ -30,6 +31,7 @@ from crewforge.schemas import (
     ReviewVerdict,
     ToolExecutionRecord,
     VerificationStatus,
+    diagnostic_text,
 )
 from crewforge.storage.database import Database
 from crewforge.tools.arithmetic import (
@@ -73,12 +75,25 @@ class DocumentClaimCheck(BaseModel):
     claim: StrictInt
     supported: bool
     covers: list[str] = Field(default_factory=list, max_length=8)
-    correction: str | None = Field(default=None, max_length=600)
-    missing_part: str | None = Field(default=None, max_length=600)
+    correction: diagnostic_text(600) | None = None
+    missing_part: diagnostic_text(600) | None = None
 
 
 class DocumentReview(BaseModel):
     checks: list[DocumentClaimCheck] = Field(max_length=96)
+
+    @model_validator(mode="before")
+    @classmethod
+    def keep_well_formed_checks(cls, data):
+        if not isinstance(data, dict) or not isinstance(data.get("checks"), list):
+            return data
+        checks = []
+        for item in data["checks"]:
+            try:
+                checks.append(DocumentClaimCheck.model_validate(item))
+            except ValidationError:
+                continue
+        return {**data, "checks": checks[:96]}
 
     def reconcile(
         self, indices: set[int],
@@ -651,6 +666,55 @@ class ReviewerPool:
 
         return ClaimStatus.SUPPORTED, VerificationStatus.INDEPENDENTLY_REVIEWED_INFERENCE
 
+    async def _cluster_document_conclusions(
+        self, run_id: str, claims: list[Claim], scope: set[str], evidence: dict[str, Evidence],
+    ) -> list[Claim]:
+        referenced = {ref.claim_id for c in claims for ref in c.premise_refs}
+        clusters: dict[tuple, list[Claim]] = {}
+        for claim in claims:
+            if (
+                claim.claim_id not in scope or claim.claim_id in referenced or not claim.is_material
+                or claim.status != ClaimStatus.ASSERTED or claim.category != ClaimCategory.INFERENCE
+                or not claim.requirement_refs or not claim.evidence_ids or claim.assumptions
+                or claim.tool_execution_ids
+            ):
+                continue
+            citations = {
+                (label, source.excerpt) for eid in claim.evidence_ids
+                if (source := evidence.get(eid)) is not None
+                and (label := record_source(source, evidence)) is not None
+            }
+            if not citations or any(
+                eid not in evidence or record_source(evidence[eid], evidence) is None
+                for eid in claim.evidence_ids
+            ):
+                continue
+            text = " ".join(claim.statement.casefold().split()).rstrip(".!?")
+            clusters.setdefault((text, frozenset(citations)), []).append(claim)
+        merged: dict[str, Claim] = {}
+        for group in clusters.values():
+            if len(group) < 2:
+                continue
+            rep, *duplicates = group
+            rep = rep.model_copy(update={
+                "requirement_refs": list(dict.fromkeys(
+                    ref for claim in group for ref in claim.requirement_refs
+                )),
+            })
+            await self._db.cluster_document_claims(run_id, rep, duplicates)
+            merged[rep.claim_id] = rep
+            merged.update({
+                c.claim_id: c.model_copy(update={"is_material": False, "requirement_refs": []})
+                for c in duplicates
+            })
+        if merged:
+            await self._db.append_event(ExecutionEvent(
+                run_id=run_id, actor="reviewer", event_type="document_claims_clustered",
+                message="Merged equivalent propositions with the same exact record citations.",
+                payload={"merged_claims": list(merged)},
+            ))
+        return [merged.get(c.claim_id, c) for c in claims]
+
     async def review_claims(
         self,
         *,
@@ -670,6 +734,13 @@ class ReviewerPool:
         latest_all = await self._db.get_claims_for_run(run_id, latest_only=True)
         latest_by_id = {c.claim_id: c for c in latest_all}
         evidence_by_id = {e.evidence_id: e for e in trace.evidence}
+        document_review = any(a.role == DOCUMENT_RECONCILER for a in plan.agents)
+        if document_review:
+            scope = latest_all if target_claims is None else target_claims
+            latest_all = await self._cluster_document_conclusions(
+                run_id, latest_all, {c.claim_id for c in scope}, evidence_by_id,
+            )
+            latest_by_id = {c.claim_id: c for c in latest_all}
         tool_by_id = {t.tool_execution_id: t for t in trace.tool_executions}
         tool_owners = {tid: c for c in trace.claims for tid in c.tool_execution_ids}
 
@@ -690,8 +761,6 @@ class ReviewerPool:
             return outcome
 
         pending_model_review: list[Claim] = []
-        document_review = any(a.role == DOCUMENT_RECONCILER for a in plan.agents)
-
         for claim in material_claims:
             verdict, next_status, next_ver_status = await self._deterministic_precheck(
                 run_id=run_id,
@@ -729,9 +798,44 @@ class ReviewerPool:
                         reason=verdict.rationale,
                         superseded_version=claim.version,
                     )
+            elif (
+                document_review and claim.category == ClaimCategory.GIVEN_FACT
+                and not claim.requirement_refs and not claim.premise_refs
+                and not claim.tool_execution_ids and len(claim.evidence_ids) == 1
+                and (source := evidence_by_id.get(claim.evidence_ids[0])) is not None
+                and source.source_type == "external_retrieved" and source.verified_in_input
+                and source.excerpt == claim.statement
+            ):
+                verdict = ReviewVerdict(
+                    run_id=run_id, claim_id=claim.claim_id, claim_version=claim.version,
+                    reviewer_id=REVIEWER_EVIDENCE_ID, review_dimension="verbatim_record",
+                    decision=ReviewDecision.APPROVE, evidence_refs=claim.evidence_ids,
+                    rationale="Exact verified quotation. Applicability is checked separately.",
+                )
+                await self._db.insert_review_verdict(verdict)
+                await self._db.update_claim_verification_state(
+                    run_id=run_id, claim_id=claim.claim_id, version=claim.version,
+                    status=ClaimStatus.SUPPORTED,
+                    verification_status=VerificationStatus.PROVENANCE_VALIDATED,
+                )
+                updated = claim.model_copy(update={
+                    "status": ClaimStatus.SUPPORTED,
+                    "verification_status": VerificationStatus.PROVENANCE_VALIDATED,
+                })
+                outcome.verdicts.append(verdict)
+                outcome.updated_claims[claim.claim_id] = updated
+                latest_by_id[claim.claim_id] = updated
             else:
                 pending_model_review.append(claim)
 
+        if document_review:
+            await self._db.append_event(ExecutionEvent(
+                run_id=run_id, actor="reviewer", event_type="document_review_queue",
+                message="Queued document propositions for independent review.",
+                payload={"material_candidates": len(material_claims),
+                         "queued": len(pending_model_review),
+                         "deterministic_verdicts": len(outcome.verdicts)},
+            ))
         if not pending_model_review:
             return outcome
 
@@ -752,7 +856,11 @@ class ReviewerPool:
             return outcome
 
         passes: list[tuple[str, str]]
-        if self._settings.separate_review_dimensions and remaining_calls >= reserve_calls_after + 2:
+        chunks = (len(pending_model_review) + 9) // 10
+        if (
+            self._settings.separate_review_dimensions
+            and remaining_calls >= reserve_calls_after + 2 * chunks
+        ):
             passes = [
                 (REVIEWER_EVIDENCE_ID, "evidence"),
                 (REVIEWER_CONSISTENCY_ID, "consistency"),
@@ -765,14 +873,21 @@ class ReviewerPool:
         }
         seen_pass_keys: set[tuple[str, int, str, str]] = set()
         expected_dims = {dim for _, dim in passes}
-        completed_dims: set[str] = set()
+        completed_dims: dict[str, set[str]] = {}
+        jobs: list[tuple[str, str, list[Claim]]] = []
         challenges = []
 
         for reviewer_id, dimension in passes:
-            eligible_claims = [c for c in pending_model_review if c.author_agent_id != reviewer_id]
-            if not eligible_claims:
+            eligible = [c for c in pending_model_review if c.author_agent_id != reviewer_id]
+            if not eligible:
                 continue
 
+            for start_index in range(0, len(eligible), 10):
+                eligible_claims = eligible[start_index:start_index + 10]
+                jobs.append((reviewer_id, dimension, eligible_claims))
+
+        for index, (reviewer_id, dimension, eligible_claims) in enumerate(jobs):
+            remaining_chunks = len(jobs) - index - 1
             review_prompt, alias_map = _build_review_user_prompt(
                 original_prompt=original_prompt,
                 plan=plan,
@@ -821,6 +936,7 @@ class ReviewerPool:
                     prompt=review_prompt,
                     response_model=DocumentReview if document_mode else ReviewerBatchOutput,
                     reserve_calls_after=reserve_calls_after,
+                    reserve_calls_on_recovery=remaining_chunks,
                     system_prompt=(
                         "Reconcile the records independently. Check every numbered claim. Decide "
                         "whether its cited evidence supports the exact conclusion. Check "
@@ -849,7 +965,7 @@ class ReviewerPool:
                                 run_id=run_id, actor=reviewer_id, operation="review_conflicts",
                                 prompt=json.dumps(context, ensure_ascii=False),
                                 response_model=DocumentReview,
-                                reserve_calls_after=reserve_calls_after,
+                                reserve_calls_after=reserve_calls_after + remaining_chunks,
                                 system_prompt="Resolve only the listed claims against the records. "
                                 "Return one check per original index. Use missing_part for a "
                                 "sound proposition that leaves work open.",
@@ -863,7 +979,8 @@ class ReviewerPool:
                     parsed = DocumentReview(checks=list(checks.values())).batch(eligible_claims)
                 else:
                     parsed = res.parsed
-                completed_dims.add(dimension)
+                for claim in eligible_claims:
+                    completed_dims.setdefault(claim.claim_id, set()).add(dimension)
                 if challenge := parsed.solution_challenge:
                     entry = {
                         "reviewer": reviewer_id, "challenge": challenge,
@@ -915,6 +1032,8 @@ class ReviewerPool:
                     ExecutionEvent(
                         run_id=run_id,
                         event_type="review_failed",
+                        payload={"claims": [c.claim_id for c in eligible_claims],
+                                 "chunk": index + 1},
                         actor=reviewer_id,
                         message=f"Reviewer {reviewer_id} failed dimension '{dimension}': {exc}",
                     )
@@ -1121,10 +1240,11 @@ class ReviewerPool:
                 outcome.updated_claims[claim.claim_id] = updated
                 fresh_latest_by_id[claim.claim_id] = updated
             elif unresolved_v or approved_dims != (
-                completed_dims if document_review else expected_dims
+                completed_dims.get(claim.claim_id, set()) if document_review else expected_dims
             ):
                 missing_dims = sorted(
-                    (completed_dims if document_review else expected_dims) - approved_dims
+                    (completed_dims.get(claim.claim_id, set())
+                     if document_review else expected_dims) - approved_dims
                 )
                 reason = (
                     "Incomplete or conflicting review "

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Awaitable, Callable
+from typing import Literal
 
 from pydantic import BaseModel, Field
 
@@ -12,6 +13,7 @@ from crewforge.core.executor import ModelExecutor, RunDeadlineExceededError
 from crewforge.core.honesty_gate import HonestyGate, HonestyGateResult
 from crewforge.core.messaging import MessageBus
 from crewforge.core.requirements import claim_addresses_kind, reviewed_deliverables
+from crewforge.core.retrieval import record_source
 from crewforge.prompts.synthesis import (
     build_synthesis_system_prompt,
     build_synthesis_user_prompt,
@@ -34,20 +36,23 @@ from crewforge.schemas import (
     TaskSpec,
     TaskStatus,
     ToolExecutionRecord,
+    diagnostic_text,
 )
 from crewforge.storage.database import Database
 
 
 class DocumentAuditGap(BaseModel):
     deliverable_id: str
-    missing_part: str = Field(min_length=1, max_length=600)
+    missing_part: diagnostic_text(600, 1)
 
 
 class DocumentAnswerAudit(BaseModel):
     safe: bool
     complete: bool
     covered_deliverable_ids: list[str] = Field(default_factory=list, max_length=48)
-    reason: str = Field(min_length=1, max_length=800)
+    reason: diagnostic_text(800, 1)
+    block_kind: Literal["unsupported", "contradicted", "omission", "formatting"] | None = None
+    affected_claim_ids: list[str] = Field(default_factory=list, max_length=48)
     missing_parts: list[DocumentAuditGap] = Field(default_factory=list, max_length=48)
 
 
@@ -220,6 +225,7 @@ class LeadSynthesizer:
         latest: dict[str, Claim], evidence: list[Evidence], verdicts: list[ReviewVerdict],
         run_deadline_monotonic: float | None,
         recover: Callable[[dict[str, str]], Awaitable[RunTrace | None]] | None = None,
+        excluded: frozenset[str] = frozenset(),
     ) -> tuple[SynthesisOutput, list[ReviewVerdict], str | None, bool, RunTrace | None]:
         """Audit a verbatim, claim-locked answer against the complete request and records."""
         reviewer_id = "reviewer_document_answer"
@@ -229,9 +235,17 @@ class LeadSynthesizer:
         for verdict in verdicts:
             if (claim := latest.get(verdict.claim_id)) and claim.version == verdict.claim_version:
                 verdicts_by_id.setdefault(claim.claim_id, []).append(verdict)
+        sources = {e.evidence_id: e for e in evidence if e.verified_in_input}
+        citations = {
+            eid: label for eid, source in sources.items()
+            if (label := record_source(source, sources)) is not None
+        }
+        dropped = set()
         for item in plan.deliverables:
             for claim in latest.values():
                 reviews = verdicts_by_id.get(claim.claim_id, [])
+                if claim.claim_id in excluded:
+                    continue
                 if not (
                     claim.status == ClaimStatus.SUPPORTED and item.deliverable_id in
                     (set(claim.requirement_refs) | {
@@ -243,6 +257,13 @@ class LeadSynthesizer:
                         and v.reviewer_id != claim.author_agent_id for v in reviews
                     )
                 ):
+                    continue
+                # Drop invalid source links locally before auditing any remaining answer.
+                invalid_evidence = any(eid not in sources or (
+                    sources[eid].source_type == "external_retrieved" and eid not in citations
+                ) for eid in claim.evidence_ids)
+                if invalid_evidence:
+                    dropped.add(claim.claim_id)
                     continue
                 eligible.setdefault(item.deliverable_id, []).append(claim)
                 if claim.claim_id in candidate.referenced_claim_ids:
@@ -262,30 +283,37 @@ class LeadSynthesizer:
                 else:
                     candidate.conditional_conclusions.append(segment)
 
+        if dropped:
+            await self._db.append_event(ExecutionEvent(
+                run_id=run_id, actor=reviewer_id, event_type="document_citation_withheld",
+                message="Withheld propositions with an unresolved record citation.",
+                payload={"claims": sorted(dropped)},
+            ))
         if not candidate.referenced_claim_ids:
             reason = "No independently approved record conclusions to audit."
             return candidate, verdicts, reason, False, None
 
-        sources = {e.evidence_id: e for e in evidence if e.verified_in_input}
         payload = json.dumps({
             "request": original_prompt,
             "records": [
-                {"source": e.source_ref, "text": e.excerpt} for e in sources.values()
-                if e.source_type == "external_retrieved"
+                {"source": citations[e.evidence_id], "text": e.excerpt} for e in sources.values()
+                if e.evidence_id in citations
                 and not (e.source_location or "").startswith("excerpt:")
             ],
             "deliverables": {d.deliverable_id: d.text for d in plan.deliverables},
             "answer": [
-                {"text": latest[cid].statement, "assumptions": latest[cid].assumptions,
+                {"claim_id": cid, "text": latest[cid].statement,
+                 "assumptions": latest[cid].assumptions,
                  "citations": [
-                     {"source": sources[eid].source_ref, "text": sources[eid].excerpt}
-                     for eid in latest[cid].evidence_ids if eid in sources
+                     {"source": citations[eid], "text": sources[eid].excerpt}
+                     for eid in latest[cid].evidence_ids if eid in citations
                  ],
                  "deliverables": [ref for ref, group in eligible.items()
                                   if latest[cid] in group]}
                 for cid in candidate.referenced_claim_ids
             ],
         }, ensure_ascii=False)
+        raw = None
         try:
             response = await self._executor.execute_structured(
                 run_id=run_id, actor=reviewer_id, operation="document_answer_audit",
@@ -301,27 +329,69 @@ class LeadSynthesizer:
                     "fully answered by the cited propositions together. Leave compound items "
                     "uncovered unless every part is answered. Missing work alone can be safe "
                     "and incomplete. For each missing deliverable, report its ID and the exact "
-                    "missing obligation in missing_parts. Do not supply replacement text."
+                    "missing obligation in missing_parts. Do not supply replacement text. "
+                    "For safe=false classify block_kind as unsupported, contradicted, omission, "
+                    "or formatting. Use formatting only when every claim and citation is "
+                    "substantively supported and the defect is purely presentational. For "
+                    "unsupported or contradicted claims identify the exact affected_claim_ids."
                 ),
             )
             audit = response.parsed
+            raw = response.raw_text
         except (BudgetError, ProviderError, RunDeadlineExceededError):
             audit = DocumentAnswerAudit(
                 safe=False, complete=False, reason="The final independent audit could not run.",
             )
 
-        covered = set(eligible).intersection(audit.covered_deliverable_ids) if audit.safe else set()
+        formatting = not audit.safe and audit.block_kind == "formatting"
+        omission = not audit.safe and audit.block_kind == "omission"
+        release_safe = audit.safe or formatting or omission
+        complete = audit.complete and not omission
+        covered = (
+            set(eligible).intersection(audit.covered_deliverable_ids) if release_safe else set()
+        )
+        if formatting:
+            await self._db.append_event(ExecutionEvent(
+                run_id=run_id, actor="lead", event_type="document_answer_rerendered",
+                message="Resolved presentation-only feedback through canonical record labels.",
+                payload={"claims": candidate.referenced_claim_ids},
+            ))
         await self._db.append_event(ExecutionEvent(
             run_id=run_id, actor=reviewer_id, event_type="document_answer_audited",
             message="Independently audited the assembled record answer.",
-            payload={"safe": audit.safe, "complete": audit.complete, "reason": audit.reason,
+            payload={"safe": audit.safe, "complete": complete, "reason": audit.reason,
+                     "block_kind": audit.block_kind, "raw_output": raw,
+                     "affected_claim_ids": audit.affected_claim_ids,
                      "covered": sorted(covered), "claims": candidate.referenced_claim_ids},
         ))
-        if not audit.safe:
+        if not release_safe:
+            affected = set(audit.affected_claim_ids)
+            candidates = set(candidate.referenced_claim_ids)
+            previous_count = -1
+            while previous_count != len(affected):
+                previous_count = len(affected)
+                affected.update(c.claim_id for c in latest.values()
+                                if any(p.claim_id in affected for p in c.premise_refs))
+            affected &= candidates
+            if (
+                not excluded and audit.block_kind in {"unsupported", "contradicted"}
+                and set(audit.affected_claim_ids) <= candidates
+                and affected and affected < candidates
+            ):
+                await self._db.append_event(ExecutionEvent(
+                    run_id=run_id, actor=reviewer_id, event_type="document_audit_claims_withheld",
+                    message="Withheld specifically identified claims and audited the remainder.",
+                    payload={"claims": sorted(affected), "reason": audit.reason},
+                ))
+                return await self._audit_document_answer(
+                    run_id=run_id, original_prompt=original_prompt, plan=plan, latest=latest,
+                    evidence=evidence, verdicts=verdicts,
+                    run_deadline_monotonic=run_deadline_monotonic, excluded=frozenset(affected),
+                )
             reason = "The final independent audit blocked the answer."
             return candidate, verdicts, reason, False, None
 
-        if recover is not None and not audit.complete:
+        if recover is not None and not complete:
             missing_ids = {d.deliverable_id for d in plan.deliverables} - covered
             gaps = {g.deliverable_id: g.missing_part for g in audit.missing_parts
                     if g.deliverable_id in missing_ids}
@@ -358,7 +428,7 @@ class LeadSynthesizer:
                 )
                 await self._db.insert_review_verdict(verdict)
                 release_verdicts.append(verdict)
-        return candidate, release_verdicts, None, audit.complete, None
+        return candidate, release_verdicts, None, complete, None
 
     async def synthesize_and_gate(
         self,

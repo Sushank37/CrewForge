@@ -4,11 +4,30 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 from enum import StrEnum
-from typing import Any, Literal
+from functools import partial
+from typing import Annotated, Any, Literal
 from uuid import uuid4
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, BeforeValidator, Field, model_validator
 from pydantic.json_schema import SkipJsonSchema
+
+
+def clamp_diagnostic(value: Any, limit: int) -> Any:
+    """Bound diagnostic prose independently of the substantive structured content."""
+    if not isinstance(value, str) or len(value) <= limit:
+        return value
+    prefix = value[:limit - 1]
+    words = prefix.split()
+    if not value[limit - 1].isspace():
+        prefix = prefix.rsplit(maxsplit=1)[0] if len(words) > 1 else ""
+    return prefix.rstrip() + "…"
+
+
+def diagnostic_text(limit: int, minimum: int = 0) -> type:
+    return Annotated[
+        str, Field(min_length=minimum, max_length=limit),
+        BeforeValidator(partial(clamp_diagnostic, limit=limit)),
+    ]
 
 
 def _utc_now() -> datetime:
@@ -467,7 +486,7 @@ class PlannedTaskSpec(BaseModel):
     """Compact model-facing task node produced by Lead planner."""
 
     task_ref: str = Field(min_length=1, max_length=24)
-    title: str = Field(min_length=1, max_length=160)
+    title: diagnostic_text(160, 1)
     description: str = Field(min_length=1, max_length=1500)
     assigned_agent_ref: str = Field(min_length=1, max_length=24)
     depends_on: list[str] = Field(default_factory=list)
@@ -589,10 +608,8 @@ class OutgoingMessageInstruction(BaseModel):
 class SpecialistOutput(BaseModel):
     """Compact structured result returned by a specialist task execution."""
 
-    findings: str = Field(
-        min_length=1,
-        max_length=1500,
-        description="Concise task findings (no prompt repetition).",
+    findings: diagnostic_text(1500, 1) = Field(
+        description="Concise task summary (no prompt repetition).",
     )
     claims: list[ProposedClaim] = Field(
         default_factory=list,
@@ -638,7 +655,7 @@ class TargetedClaimRevision(BaseModel):
     premise_claim_ids: list[str] = Field(default_factory=list)
     computation: ArithmeticRequest | None = None
     assumptions: list[str] = Field(default_factory=list)
-    revision_notes: str = Field(min_length=1, max_length=300)
+    revision_notes: diagnostic_text(300, 1)
     is_unresolved: bool = False
     confidence: float | None = Field(default=None, ge=0.0, le=1.0)
 
@@ -646,7 +663,7 @@ class TargetedClaimRevision(BaseModel):
 class FollowUpOutput(BaseModel):
     """Compact structured output from a bounded peer-communication checkpoint."""
 
-    updated_findings: str = Field(min_length=1, max_length=1500)
+    updated_findings: diagnostic_text(1500, 1)
     revised_claims: list[TargetedClaimRevision] = Field(default_factory=list)
     new_claims: list[ProposedClaim] = Field(default_factory=list)
     evidence_proposals: list[ProposedEvidence] = Field(default_factory=list)
@@ -657,7 +674,7 @@ class FollowUpOutput(BaseModel):
 class RevisionOutput(BaseModel):
     """Compact structured output from targeted dispute-resolution repair."""
 
-    updated_findings: str = Field(min_length=1, max_length=1500)
+    updated_findings: diagnostic_text(1500, 1)
     revisions: list[TargetedClaimRevision] = Field(default_factory=list)
     evidence_proposals: list[ProposedEvidence] = Field(default_factory=list)
     uncertainties: list[str] = Field(default_factory=list)
@@ -670,10 +687,10 @@ class ReviewerVerdictItem(BaseModel):
     claim_id: str = Field(min_length=1)
     claim_version: int | None = Field(default=None, ge=1)
     decision: ReviewDecision
-    rationale: str = Field(min_length=1, max_length=250)
+    rationale: diagnostic_text(250, 1)
     evidence_refs: list[str] = Field(default_factory=list)
     covered_deliverable_refs: list[str] = Field(default_factory=list, max_length=48)
-    required_correction: str | None = Field(default=None, max_length=200)
+    required_correction: diagnostic_text(200) | None = None
     blocking_severity: Literal["none", "minor", "blocking"] = "none"
 
 
@@ -681,7 +698,7 @@ class ReviewerBatchOutput(BaseModel):
     """Batched independent reviewer output."""
 
     verdicts: list[ReviewerVerdictItem] = Field(default_factory=list)
-    solution_challenge: str | None = Field(default=None, max_length=360)
+    solution_challenge: diagnostic_text(360) | None = None
     challenge_calculation: ArithmeticRequest | None = None
     missing_requirement_coverage: list[str] = Field(default_factory=list)
 
@@ -689,7 +706,7 @@ class ReviewerBatchOutput(BaseModel):
 class CoverageEndorsement(BaseModel):
     deliverable_id: str
     claim_ref: str
-    rationale: str = Field(min_length=1, max_length=250)
+    rationale: diagnostic_text(250, 1)
 
 
 class CompletenessReviewOutput(BaseModel):

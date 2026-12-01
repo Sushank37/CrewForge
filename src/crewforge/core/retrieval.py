@@ -31,6 +31,28 @@ _ALLOWED_CONTENT_TYPES = frozenset(
 )
 
 
+def record_source(evidence: Evidence, sources: dict[str, Evidence]) -> str | None:
+    """Resolve an exact excerpt to a verified record in the same run."""
+    if not evidence.verified_in_input or evidence.source_type != "external_retrieved":
+        return None
+    location = evidence.source_location or ""
+    if location.startswith("excerpt:"):
+        reference = location.removeprefix("excerpt:")
+        parent = sources.get(reference)
+        candidates = [parent] if parent is not None else [
+            item for item in sources.values() if item.source_ref == reference
+        ]
+        matches = {
+            item.source_ref for item in candidates
+            if item.run_id == evidence.run_id and item.verified_in_input
+            and item.source_type == "external_retrieved"
+            and not (item.source_location or "").startswith("excerpt:")
+            and evidence.excerpt in item.excerpt and not item.source_ref.startswith("evd_")
+        }
+        return next(iter(matches)) if len(matches) == 1 else None
+    return evidence.source_ref if not evidence.source_ref.startswith("evd_") else None
+
+
 class ReferenceDocument(BaseModel):
     """Operator-supplied reference document or text bundle."""
 

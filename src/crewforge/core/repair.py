@@ -16,7 +16,7 @@ from crewforge.core.ledger import ClaimLedger, ClaimRevisionError
 from crewforge.core.messaging import MessageBus
 from crewforge.core.requirements import reviewed_deliverables
 from crewforge.core.reviewer import ReviewerPool, repair_feedback
-from crewforge.core.worker import DocumentReading, _source_passages
+from crewforge.core.worker import MAX_ATOMS_PER_DELIVERABLE, DocumentReading, _source_passages
 from crewforge.prompts.worker import build_worker_system_prompt
 from crewforge.providers.base import ProviderError
 from crewforge.schemas import (
@@ -309,7 +309,16 @@ class TargetedRepairEngine:
             )
         except (BudgetError, ProviderError, RunDeadlineExceededError):
             return False
-        output = response.parsed.proposals(passages, set(items))
+        output = response.parsed.proposals(
+            passages, set(items), max_per_deliverable=MAX_ATOMS_PER_DELIVERABLE,
+        )
+        await self._db.append_event(ExecutionEvent(
+            run_id=run_id, actor="lead", event_type="document_repair_candidates",
+            message="Filtered the proposed repair atoms against their assigned deliverables.",
+            payload={"proposed": len(response.parsed.findings),
+                     "retained": sum(bool(c.requirement_refs) for c in output.claims),
+                     "gaps": output.missing_information},
+        ))
         _, claims, _ = await self._ledger.record_specialist_outputs(
             run_id=run_id, agent_id="lead", task_id=None, original_prompt=original_prompt,
             dependency_findings_text="", plan_assumptions=plan.assumptions,

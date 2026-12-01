@@ -1515,6 +1515,30 @@ class Database:
         """Persist a claim version row with strict cross-run validation."""
         await asyncio.to_thread(self._insert_claim_sync, claim)
 
+    async def cluster_document_claims(
+        self, run_id: str, representative: Claim, duplicates: list[Claim],
+    ) -> None:
+        """Persist the merged obligation tags and retain duplicate rows for audit."""
+        def update() -> None:
+            with self._transaction(immediate=True) as conn:
+                cursor = conn.execute(
+                    "UPDATE claims SET requirement_refs_json=? "
+                    "WHERE run_id=? AND claim_id=? AND version=? AND status=?",
+                    (json.dumps(representative.requirement_refs), run_id,
+                     representative.claim_id, representative.version, ClaimStatus.ASSERTED.value),
+                )
+                if cursor.rowcount != 1:
+                    raise ValueError("The document representative changed before clustering.")
+                conn.executemany(
+                    "UPDATE claims SET is_material=0, requirement_refs_json='[]', revision_notes=? "
+                    "WHERE run_id=? AND claim_id=? AND version=? AND status=?",
+                    [(f"Equivalent to {representative.claim_id}@v{representative.version}.",
+                      run_id, claim.claim_id, claim.version, ClaimStatus.ASSERTED.value)
+                     for claim in duplicates],
+                )
+
+        await asyncio.to_thread(update)
+
     def _update_claim_verification_sync(
         self,
         *,

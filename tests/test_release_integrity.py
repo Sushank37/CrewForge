@@ -77,7 +77,10 @@ async def test_record_atoms_survive_schema_conflicts_and_are_audited(
             if "missing_parts" in ctx:
                 assert ctx["approved_atoms_to_keep"] == [good]
                 assert "logging" in repr(ctx["missing_parts"])
-                return {"findings": [finding(needed, [log_rule])]}
+                return {"findings": [
+                    finding(needed, [log_rule]),
+                    {"answer": "Truncated " * 100, "deliverable_refs": ["deliv_1"]},
+                ]}
             return {"findings": [
                 finding(good, [records[0][1], f"{site} accepted the signed dispatch amendment."]),
                 finding(wrong, ["Offshore signed the calibration exception."]),
@@ -470,3 +473,111 @@ async def test_grouped_document_workers_run_concurrently_and_salvage(tmp_path, s
     assert result.verification.answer_complete is salvage_succeeds
     assert len([event for event in trace.events
                 if event.event_type == "document_worker_salvage"]) == 1
+
+
+@pytest.mark.asyncio
+async def test_review_chunk_failure_and_formatting_audit_keep_verified_content(tmp_path):
+    settings = CrewForgeSettings(
+        _env_file=None, db_path=tmp_path / "review-chunks.sqlite",
+        enable_v7_collaboration=True, enable_compact_construction=True,
+        enable_targeted_repair=False, max_concurrency=1, max_retries=0,
+        separate_review_dimensions=False, max_output_tokens=1000,
+        review_max_output_tokens=200, structured_recovery_max_output_tokens=800,
+    )
+    labels = ["North", "East", "West", "Inner", "Outer"]
+    records = " ".join(f"{label} cleared steps A, B, and C." for label in labels)
+    planner_calls = 0
+    batches = []
+    diagnostic = "A harmless formatting note with many extra words. " * 24
+
+    def handler(prompt, model):
+        nonlocal planner_calls
+        if model is DocumentPlan:
+            planner_calls += 1
+            if planner_calls == 1:
+                return ProviderResponseError(
+                    "max_output_tokens", code="truncated_response", provider="fake",
+                    model="fake-model",
+                )
+            return {"deliverables": [f"Describe the {label} clearance" for label in labels]}
+        ctx = json.loads(prompt)
+        if model is IndexedDocumentReading:
+            groups = []
+            for ref in ctx["deliverables"]:
+                index = int(ref.rsplit("_", 1)[1]) - 1
+                label = labels[index]
+                atoms = [{"text": f"{label} cleared step {step}.", "passages": [index + 1]}
+                         for step in ("A", "B", "C")]
+                groups.append({"deliverable": ref, "atoms": [
+                    atoms[0], {**atoms[0], "passages": [index + 1, index + 1]},
+                    {"text": "Malformed without passage indices."},
+                    {"text": "Unfinished " * 90, "passages": [index + 1]},
+                    *atoms[1:],
+                ]})
+            return {"groups": groups}
+        if model is DocumentReview:
+            texts = [claim["finding"] for claim in ctx["claims"]]
+            batches.append(texts)
+            if any("North" in text for text in texts):
+                return ProviderResponseError(
+                    "max_output_tokens", code="truncated_response", provider="fake",
+                    model="fake-model",
+                )
+            checks = [{"claim": c["claim"], "supported": True, "covers": c["deliverables"],
+                       "correction": diagnostic} for c in ctx["claims"]]
+            return {"checks": [*checks, checks[0], {"claim": 200, "supported": False},
+                               {"supported": False}]}
+        assert model is DocumentAnswerAudit
+        assert all(c["source"] == "doc_1" for a in ctx["answer"] for c in a["citations"])
+        assert len(ctx["answer"]) == 5
+        return json.dumps({
+            "safe": False, "complete": False, "block_kind": "formatting",
+            "covered_deliverable_ids": ["deliv_5"], "reason": diagnostic,
+        })
+
+    db = Database(settings.db_path)
+    try:
+        await db.initialize()
+        runner = NetworkRunner(provider=FakeProvider(handler=handler), database=db,
+                               budget_manager=BudgetManager(db, settings), settings=settings)
+        result = await runner.run(
+            "Use the attached register. Explain which steps each location cleared.",
+            reference_documents=[ReferenceDocument(
+                doc_id="doc_1", source_ref="doc_1", title="Clearance", content=records,
+            )],
+        )
+        trace = await db.get_run_trace(result.run_id)
+    finally:
+        await db.close()
+    assert planner_calls == 2
+    assert [len(batch) for batch in batches] == [10, 10, 10, 5]
+    assert all(batch == batches[0] for batch in batches[:3])
+    assert "Outer cleared step C." in result.answer and "North cleared step A." not in result.answer
+    assert "[doc_1]" in result.answer and "evd_" not in result.answer
+    assert not result.verification.answer_complete
+    assert trace.honesty_gate.release_mode == "partial"
+    assert any(e.event_type == "document_answer_rerendered" for e in trace.events)
+    audit = next(e.payload for e in trace.events if e.event_type == "document_answer_audited")
+    assert json.loads(audit["raw_output"])["reason"] == diagnostic
+    assert any(v.rationale.endswith("…") and len(v.rationale) <= 250
+               for v in trace.review_verdicts)
+    assert sum(e.payload["queued"] for e in trace.events
+               if e.event_type == "document_review_queue") == 15
+
+
+@pytest.mark.parametrize("canonical", [True, False])
+def test_record_citation_needs_exact_verified_parent(canonical):
+    from crewforge.core.retrieval import record_source
+    from crewforge.schemas import Evidence
+
+    parent = Evidence(run_id="r", source_ref="doc_1", source_type="external_retrieved",
+                      excerpt="The final certificate was signed.", verified_in_input=True,
+                      created_by="lead")
+    excerpt = Evidence(
+        run_id="r", source_ref=parent.evidence_id, source_type="external_retrieved",
+        excerpt="certificate was signed", verified_in_input=True, created_by="worker",
+        source_location=f"excerpt:{parent.evidence_id if canonical else 'evd_missing'}",
+    )
+    assert record_source(excerpt, {parent.evidence_id: parent}) == (
+        "doc_1" if canonical else None
+    )

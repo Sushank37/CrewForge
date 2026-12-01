@@ -8,6 +8,7 @@ from graphlib import CycleError, TopologicalSorter
 from typing import Any, Literal
 
 from crewforge.core.requirements import claim_addresses_kind, reviewed_deliverables
+from crewforge.core.retrieval import record_source
 from crewforge.schemas import (
     Claim,
     ClaimCategory,
@@ -1093,12 +1094,9 @@ class HonestyGate:
                                 text_out += "."
                             if answer_audit_complete is not None:
                                 source_refs = list(dict.fromkeys(
-                                    (parent.source_ref if parent else e.source_ref)
-                                    for eid in member.evidence_ids
-                                    if (e := evidence_by_id.get(eid)) and e.verified_in_input
-                                    for parent in [evidence_by_id.get(
-                                        (e.source_location or "").removeprefix("excerpt:")
-                                    )]
+                                    label for eid in member.evidence_ids
+                                    if (e := evidence_by_id.get(eid)) is not None
+                                    and (label := record_source(e, evidence_by_id)) is not None
                                 ))
                                 if source_refs:
                                     text_out += f" [{', '.join(source_refs)}]"
@@ -1159,7 +1157,15 @@ class HonestyGate:
                         f"({bindings or 'see source references'})."
                     )
                 if citations:
-                    workings.append(f"- {cid}@v{claim.version} sources: {', '.join(citations)}.")
+                    if answer_audit_complete is not None:
+                        citations = list(dict.fromkeys(
+                            label for ref in citations
+                            if (src := evidence_by_id.get(ref)) is not None
+                            and (label := record_source(src, evidence_by_id)) is not None
+                        ))
+                    if citations:
+                        citation_text = ", ".join(citations)
+                        workings.append(f"- {cid}@v{claim.version} sources: {citation_text}.")
             if workings:
                 sections.append("**Calculations and Sources**\n" + "\n".join(workings))
 

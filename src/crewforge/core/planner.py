@@ -26,6 +26,7 @@ from crewforge.schemas import (
     RequirementDeliverable,
     TaskSpec,
     TaskStatus,
+    diagnostic_text,
 )
 from crewforge.storage.database import Database
 
@@ -53,7 +54,7 @@ class Assignment(BaseModel):
 class AssignmentPlan(BaseModel):
     """Small models describe the work once. The application supplies all cross-references."""
 
-    goal: str = Field(min_length=1, max_length=500)
+    goal: diagnostic_text(500, 1)
     assignments: list[Assignment] = Field(min_length=1, max_length=16)
 
     def materialize(self) -> PlannerOutput:

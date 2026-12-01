@@ -104,7 +104,11 @@ async def test_derived_wallet_calculations_survive_independent_review_and_releas
     assert all(row["statement"] in result.answer for row in claims)
     assert len(trace.tool_executions) == 16
     assert all(tool.inputs_grounded and tool.matches_proposed for tool in trace.tool_executions)
-    assert result.usage.model_calls == 3
+    assert result.usage.model_calls == 4
+    assert sum(
+        e.event_type == "model_call_completed" and e.payload.get("operation") == "review"
+        for e in trace.events
+    ) == 2
 
 
 def test_quote_resolution_preserves_identity_and_denominator():
