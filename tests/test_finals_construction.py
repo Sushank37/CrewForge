@@ -47,7 +47,8 @@ def test_infix_precedence_exact(expr, expected):
 
 
 @pytest.mark.parametrize("baseline", [False, True])
-async def test_compact_grounding_and_semantic_repair(tmp_path, baseline):
+@pytest.mark.parametrize("fix_applied", [True, False])
+async def test_compact_grounding_and_semantic_repair(tmp_path, baseline, fix_applied):
     attempts = audits = 0
     evidence = {"source": "user_prompt", "exact_text": "At least 4 units are required."}
 
@@ -68,18 +69,17 @@ async def test_compact_grounding_and_semantic_repair(tmp_path, baseline):
                 constraints = ["units>=4", "units=6"]
             else:
                 assert "excludes four units" in prompt
-                constraints = ["units>=4"]
+                constraints = ["units>=4"] if fix_applied else ["units>=4", "units=6"]
             return {"grounded_constraints": [{"expression": s, "evidence": evidence}
                                              for s in constraints]}
         assert schema is ModelAudit
         audits += 1
-        if audits == 1:
+        if audits == 1 or not fix_applied:
             assert "units=6" in prompt and json.dumps(evidence["exact_text"]) in prompt
             context, _ = json.JSONDecoder().raw_decode(prompt)
             assert {"units": 4} in [c["excluded_assignment"] for c in context["constraint_checks"]]
             return approval() | {
-                "selected_candidate": None, "model_matches_sources": False,
-                "approved_requirements": [], "certificate_requirements": [],
+                # Replay the real failure shape: approval alongside a concrete model defect.
                 "artifact_defects": [{"target": "operations", "issue": "Unsupported equality",
                                       "counterexample": "The equality excludes four units."}],
             }
@@ -88,7 +88,8 @@ async def test_compact_grounding_and_semantic_repair(tmp_path, baseline):
 
     result, trace, _ = await drive(tmp_path, handler, v7=True, compact=True, baseline=baseline)
     assert attempts == 3 and audits == 2
-    assert result.verification.answer_complete and "units=4" in result.answer
+    assert result.verification.answer_complete is fix_applied
+    assert ("units=4" in result.answer) is fix_applied
     assert "units=6" not in result.answer
     assert any(e.event_type == "artifact_challenged" for e in trace.events)
 

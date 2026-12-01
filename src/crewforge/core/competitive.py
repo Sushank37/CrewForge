@@ -278,11 +278,15 @@ def _select_candidate(
     if (
         not audit or not audit.model_matches_sources or audit.selected_candidate is None
         or not 0 <= audit.selected_candidate < len(candidates) or not audit.sources
-        or audit.selected_candidate in audit.rejected_candidates
+        or audit.selected_candidate in audit.rejected_candidates or audit.artifact_defects
         or any(q.exact_text not in sources.get(q.source, "") for q in audit.sources)
     ):
         return None
     candidate = candidates[audit.selected_candidate]
+    # A standalone certificate has no separate memo. An unresolved audit defect
+    # contradicts approval of the answer derived from that certificate.
+    if candidate.portfolio is None and audit.defects:
+        return None
     return candidate if _has_complete_proof(candidate) else None
 
 
