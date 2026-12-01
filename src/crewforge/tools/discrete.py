@@ -14,6 +14,7 @@ from fractions import Fraction
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from pydantic.json_schema import SkipJsonSchema
 
 from crewforge.schemas import Claim, ToolExecutionRecord
 
@@ -65,6 +66,10 @@ class DiscreteProgram(_Contract):
     parameter: Name | None = None
     sweep: list[Rational] = Field(default_factory=list, max_length=24)
 
+    report_columns: SkipJsonSchema[
+        dict[Annotated[str, Field(pattern=r"^[a-z ]{1,48}$")], Index]
+    ] = Field(default_factory=dict, exclude_if=lambda columns: not columns, max_length=8)
+
     @model_validator(mode="after")
     def valid_program(self) -> DiscreteProgram:
         names = {domain.name for domain in self.domains}
@@ -102,6 +107,8 @@ class DiscreteProgram(_Contract):
             raise ValueError("Constraints must reference Boolean expressions")
         if self.objective >= len(types) or types[self.objective]:
             raise ValueError("Objective must reference a numeric expression")
+        if any(index >= len(types) or types[index] for index in self.report_columns.values()):
+            raise ValueError("Report columns must reference numeric expressions")
         return self
 
 
@@ -335,6 +342,22 @@ def render_certificates(
         body = render_certificate(cert)
         if proof:
             body = f"{proof}\n{body}"
+        if programs and (columns := programs[index].report_columns):
+            model = programs[index]
+            for point in cert.points:
+                if point.status != "proven_optimal" or not point.witnesses or model.parameter:
+                    continue
+                for witness in point.witnesses:
+                    visit = _evaluator(model, {name: Fraction(value)
+                                              for name, value in witness.items()})
+                    usage = ", ".join(f"{label}: {visit(node)}" for label, node in columns.items())
+                    assignment = ", ".join(f"{key}={value}" for key, value in witness.items())
+                    body += f"\nResource usage for {assignment}: {usage}."
+                body += (
+                    f"\nAmong all {cert.states_per_point} bounded choices, "
+                    f"{point.feasible_count} met every constraint. The reported score is the "
+                    "best among those feasible choices."
+                )
         sections.append(f"{cert.label or f'Search {index + 1}'}:\n{body}")
     return "\n".join(sections)
 

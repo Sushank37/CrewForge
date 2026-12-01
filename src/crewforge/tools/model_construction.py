@@ -214,7 +214,7 @@ class Compiler:
             raise ValueError("Unexpected trailing expression tokens.")
         return result
 
-    def program(self, domains, constraints, objective, direction) -> DiscreteProgram:
+    def program(self, domains, constraints, objective, direction, *, report_columns=None):
         guards = []
         for index, expression in enumerate(constraints):
             try:
@@ -228,6 +228,8 @@ class Compiler:
         return DiscreteProgram(
             domains=domains, nodes=self.nodes, constraints=guards, objective=target,
             direction=direction,
+            report_columns={label: self.expression(expr)
+                            for label, expr in (report_columns or {}).items()},
         )
 
 

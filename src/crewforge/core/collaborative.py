@@ -43,6 +43,7 @@ from crewforge.tools.discrete import (
     enumerate_discrete,
     excluded_examples,
 )
+from crewforge.tools.linear_allocation import LinearAllocation, recognize_linear_allocation
 from crewforge.tools.model_construction import (
     BoundParameter,
     Compiler,
@@ -319,12 +320,13 @@ def canonical_bindings(
     return foundation.model_copy(update={"parameters": accepted}), defects
 
 
-def assemble(foundation, operational, economics, query_set) -> Proposal:
+def assemble(foundation, operational, economics, query_set, *, report_columns=None) -> Proposal:
     params = {p.name: p.value for p in foundation.parameters}
     formulas = operational.formulas + economics.formulas
     if not foundation.scenarios:
         program = Compiler(foundation.domains, params, formulas).program(
             foundation.domains, operational.constraints, economics.objective, economics.direction,
+            report_columns=report_columns,
         )
         if operational.sums or operational.bounds or operational.project_suffix:
             raise ValueError("Standalone sums and dependent bounds must be encoded as constraints.")
@@ -372,6 +374,7 @@ class ArtifactWorker:
     candidate: SearchCandidate | None = None
     audit: ModelAudit | None = None
     normalized_threshold: bool = False
+    allocation: LinearAllocation | None = None
 
     async def _ask(self, agent, kind, schema, context, deadline, *, reserve=1):
         instructions = _FRAGMENT_INSTRUCTIONS[kind.split("_")[0]]
@@ -455,8 +458,24 @@ class ArtifactWorker:
             prior = self.workspace.get(kind)
             if prior is not None and prior.status == "invalid":
                 context |= {"compiler_defects": prior.defects, "invalid_version": prior.value}
-            value = await self._ask(agent, kind, _COMPONENTS[kind], context, deadline)
-            await self._record_consumption(task, deps, "inference")
+            if self.allocation and kind == "operations":
+                value = ConstraintFragment(grounded_constraints=[
+                    GroundedConstraint(expression=expr, evidence=Quotation(
+                        source="user_prompt", exact_text=quote,
+                    ))
+                    for expr, quote in self.allocation.constraints
+                ])
+            elif self.allocation and kind == "economics":
+                value = ObjectiveFragment(
+                    objective=self.allocation.objective, direction=self.allocation.direction,
+                    evidence=Quotation(
+                        source="user_prompt", exact_text=self.allocation.objective_quote,
+                    ),
+                )
+            else:
+                value = await self._ask(agent, kind, _COMPONENTS[kind], context, deadline)
+            await self._record_consumption(task, deps, "deterministic" if self.allocation
+                                           else "inference")
             await self._validate_piece(agent, kind, value, context, deadline, task, deps, plan)
         elif kind == "assembly":
             await self._assemble(task, agent, deps, plan, deadline)
@@ -571,6 +590,7 @@ class ArtifactWorker:
             self.foundation, self._stored_component("operations", items["operations"].value),
             self._stored_component("economics", items["economics"].value),
             Queries.model_validate(items["queries"].value) if items["queries"] else None,
+            report_columns=self.allocation.columns if self.allocation else None,
         )
         if proposal.portfolio:
             portfolio = await asyncio.to_thread(enumerate_portfolio, proposal.portfolio,
@@ -646,7 +666,7 @@ class ArtifactWorker:
                 for index, row in enumerate(items["operations"].value["grounded_constraints"])
                 if index in examples
             ]
-        if self.normalized_threshold:
+        if self.normalized_threshold or self.allocation:
             try:
                 response = await self.solver.executor.execute_structured(
                     run_id=plan.run_id, actor=agent.agent_id, operation="v6_threshold_audit",
@@ -661,7 +681,7 @@ class ArtifactWorker:
                     system_prompt=(
                         "Independently check the exact bounded model and answer. Compare the "
                         "direction of every constraint, the objective and integer bounds to "
-                        "the original source. Check the optimum and predecessor explanation. "
+                        "the original source. Check the optimum, required usage and proof. "
                         "Reject if any part of the mathematical model or result is wrong. "
                         "Otherwise accept and list the zero-based requirement numbers answered "
                         "by this result. Each source has source (the supplied key) and "
@@ -891,7 +911,19 @@ class CollaborativeSolver(CompetitiveSolver):
         sources = {e.evidence_id: e.excerpt for e in evidence if e.verified_in_input}
         sources["user_prompt"] = prompt
         frame = None
-        if self.settings.enable_compact_construction:
+        allocation = (recognize_linear_allocation(prompt)
+                      if self.settings.enable_compact_construction and not evidence else None)
+        if allocation:
+            frame = Foundation(
+                requirements=allocation.requirements, domains=allocation.domains,
+                operations_role="Constraint compiler", economics_role="Objective compiler",
+                parameters=[], scenarios=[], query_role=None, combine_formulation=True,
+            )
+            await self._event(run_id, "lead" if independent else "baseline",
+                              "standalone_allocation_recognized", {
+                                  "mode": "single_optimum", "method": "exact_source_grammar",
+                              })
+        if frame is None and self.settings.enable_compact_construction:
             routing = await self.executor.execute_structured(
                 run_id=run_id, actor="lead" if independent else "baseline",
                 operation="construction_plan", prompt=json.dumps(sources, ensure_ascii=False),
@@ -931,7 +963,7 @@ class CollaborativeSolver(CompetitiveSolver):
         plan = self._plan(run_id, frame, independent)
         await self.planner.persist_plan(plan)
         workspace = ArtifactWorkspace(run_id, self.db)
-        worker = ArtifactWorker(self, workspace, frame, sources, independent)
+        worker = ArtifactWorker(self, workspace, frame, sources, independent, allocation=allocation)
         await workspace.initialize("lead" if independent else "baseline", frame, list(sources),
                                    defects)
         await self._event(run_id, "lead" if independent else "baseline", "workspace_initialized", {

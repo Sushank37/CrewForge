@@ -337,3 +337,49 @@ async def test_reversed_threshold_is_corrected_before_first_independent_audit(tm
     corrections = [e for e in trace.events if e.event_type == "artifact_threshold_corrected"]
     assert len(corrections) == 1
     assert len(corrections[0].payload["replacement"]["grounded_constraints"]) == 1
+
+
+ALLOCATION_REQUEST = (
+    "A bakery makes integer batches of rolls and pies. "
+    "Let a be the number of roll batches and b be the number of pie batches. "
+    "Each count can be any integer from 0 through 7 inclusive. "
+    "Each roll batch uses 2 oven hours and 1 prep hours and earns 7 credits. "
+    "Each pie batch uses 1 oven hours and 3 prep hours and earns 8 credits. "
+    "At most 9 oven hours and 8 prep hours are available. "
+    "The bakery must make at least 4 batches in total and at least as many "
+    "roll batches as pie batches. Maximize total credits. "
+    "Report the best values of a and b, the maximum credits, and hours used for each resource. "
+    "Explain why no other feasible plan scores higher."
+)
+
+
+@pytest.mark.parametrize("baseline", [False, True])
+async def test_standalone_allocation_uses_shared_exact_compiler(tmp_path, baseline):
+    def handler(prompt, schema):
+        assert schema is ThresholdAudit
+        assert "witnesses: a=4, b=1" in prompt and "proven optimum 36" in prompt
+        assert "oven hours: 9, prep hours: 7" in prompt
+        return {"verdict": "accept", "answered": [0, 1, 2, 3], "sources": [{
+            "source": "user_prompt", "exact_text": "At most 9 oven hours and 8 prep hours",
+        }]}
+
+    result, trace, _ = await drive(tmp_path, handler, prompt=ALLOCATION_REQUEST,
+                                   baseline=baseline, v7=True, compact=True)
+    assert result.verification.answer_complete
+    assert "witnesses: a=4, b=1" in result.answer and "proven optimum 36" in result.answer
+    assert result.usage.model_calls == 1
+    assert any(e.event_type == "standalone_allocation_recognized" for e in trace.events)
+
+
+def test_standalone_allocation_rejects_unparsed_constraints_and_scenarios():
+    from crewforge.tools.linear_allocation import recognize_linear_allocation
+
+    assert recognize_linear_allocation(ALLOCATION_REQUEST)
+    assert not recognize_linear_allocation(ALLOCATION_REQUEST + " Also solve a holiday scenario.")
+    assert not recognize_linear_allocation(ALLOCATION_REQUEST.replace(
+        "Maximize total credits.",
+        "Every batch must be paired with a shipment. Maximize total credits."
+    ))
+    assert not recognize_linear_allocation(ALLOCATION_REQUEST.replace(
+        "9 oven hours and 8 prep hours", "9 cooling hours and 8 prep hours"
+    ))
