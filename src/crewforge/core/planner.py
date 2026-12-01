@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 from collections import deque
-from typing import Literal
+from typing import Annotated, Literal
 from uuid import uuid4
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StringConstraints
 
 from crewforge.config import CrewForgeSettings
 from crewforge.core.executor import ModelExecutor
@@ -87,6 +87,28 @@ class AssignmentPlan(BaseModel):
             goal=self.goal, agents=agents, tasks=tasks, user_requirements=requested,
             deliverables=checklist, acceptance_criteria=requested,
         )
+
+
+DOCUMENT_RECONCILER = "Record reconciler"
+
+
+class DocumentPlan(BaseModel):
+    """A single cross-source assignment answering the actual user obligations."""
+
+    deliverables: list[Annotated[str, StringConstraints(
+        strip_whitespace=True, min_length=1, max_length=600,
+    )]] = Field(min_length=1, max_length=8)
+
+    def materialize(self) -> PlannerOutput:
+        return AssignmentPlan(
+            goal="Reconcile the supplied records and answer the request",
+            assignments=[Assignment(
+                role=DOCUMENT_RECONCILER,
+                instruction="Read the records together. Resolve applicability and conflicts.",
+                outputs=[RequestedOutput(text=text, kind="explanation")
+                         for text in self.deliverables],
+            )],
+        ).materialize()
 
 
 def validate_and_materialize_plan(
@@ -278,6 +300,7 @@ class LeadPlanner:
         *,
         run_id: str,
         user_prompt: str,
+        reconcile_documents: bool = False,
         run_deadline_monotonic: float | None = None,
     ) -> ExecutionPlan:
         """Generate and persist a validated ExecutionPlan for an arbitrary prompt."""
@@ -286,7 +309,7 @@ class LeadPlanner:
             max_tasks=self._settings.effective_max_tasks,
             allowed_capabilities=self._settings.allowed_capabilities,
         )
-        schema: type[PlannerOutput] | type[AssignmentPlan] = PlannerOutput
+        schema: type[PlannerOutput] | type[AssignmentPlan] | type[DocumentPlan] = PlannerOutput
         if self._settings.enable_compact_construction and self._settings.enable_v7_collaboration:
             schema = AssignmentPlan
             limit = min(self._settings.effective_max_tasks, self._settings.effective_max_workers)
@@ -300,6 +323,15 @@ class LeadPlanner:
                 "Include a prerequisite only when an earlier specialist's answer is needed, "
                 "using 1-based positions. Review and synthesis already run automatically. "
                 "Keep each instruction and output brief."
+            )
+        if reconcile_documents:
+            schema = DocumentPlan
+            system_prompt = (
+                "List the distinct answers explicitly requested by the user, as short questions "
+                "or deliverable descriptions. Group a decision with its rationale. Include "
+                "evidence attribution in the same deliverable as each conclusion. Do not list "
+                "document-by-document reading steps, policies, source names, or proposed answers. "
+                "Do not create a separate citation deliverable; citations accompany each finding."
             )
         planner_prompt = build_planner_user_prompt(user_prompt)
 
@@ -320,7 +352,8 @@ class LeadPlanner:
             plan = validate_and_materialize_plan(
                 run_id=run_id,
                 raw_plan=(res.parsed.materialize()
-                          if isinstance(res.parsed, AssignmentPlan) else res.parsed),
+                          if isinstance(res.parsed, (AssignmentPlan, DocumentPlan))
+                          else res.parsed),
                 settings=self._settings,
             )
         except (PlanValidationError, ProviderResponseError) as exc:
@@ -354,7 +387,8 @@ class LeadPlanner:
             plan = validate_and_materialize_plan(
                 run_id=run_id,
                 raw_plan=(repair_res.parsed.materialize()
-                          if isinstance(repair_res.parsed, AssignmentPlan) else repair_res.parsed),
+                          if isinstance(repair_res.parsed, (AssignmentPlan, DocumentPlan))
+                          else repair_res.parsed),
                 settings=self._settings,
             )
             await self._db.append_event(

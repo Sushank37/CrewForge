@@ -589,3 +589,74 @@ def test_explicit_affine_source_facts_build_joint_bounds_and_decline_ambiguity()
     ):
         variant = {"user_prompt": changed}
         assert explicit_affine_bounds(variant, variables, index_objective_operands(variant)) is None
+
+
+@pytest.mark.parametrize("accept_recovery", [True, False])
+async def test_document_reconciliation_recovers_only_open_deliverables(tmp_path, accept_recovery):
+    from crewforge.config import CrewForgeSettings
+    from crewforge.core.budget import BudgetManager
+    from crewforge.core.orchestrator import NetworkRunner
+    from crewforge.core.planner import DocumentPlan
+    from crewforge.core.retrieval import ReferenceDocument
+    from crewforge.core.reviewer import DocumentReview
+    from crewforge.core.worker import DocumentReading
+    from crewforge.schemas import CompletenessReviewOutput, SynthesisOutput
+    from crewforge.storage.database import Database
+    from tests.fake_provider import FakeProvider
+
+    settings = CrewForgeSettings(_env_file=None, db_path=tmp_path / "documents.sqlite",
+                                 enable_v7_collaboration=True, enable_compact_construction=True,
+                                 max_retries=0)
+    db = Database(settings.db_path)
+    await db.initialize()
+    left = "The west parcel may be handed over because its authorization is signed."
+    right = "The east parcel must wait for a signed authorization."
+    review_round = 0
+
+    def handler(prompt, model):
+        nonlocal review_round
+        if model is DocumentPlan:
+            return {"deliverables": ["Decide on west parcel", "Decide on east parcel"]}
+        if model is DocumentReading:
+            ctx = json.loads(prompt)
+            is_repair = "earlier_candidates" in ctx
+            assert ("deliv_1" in ctx["deliverables"]) is not is_repair
+            index = 3 if is_repair else 2
+            return {"findings": [{
+                "answer": right if is_repair else left, "passage_numbers": [1, index],
+                "deliverable_refs": ["deliv_2" if is_repair else "deliv_1"],
+            }]}
+        if model is DocumentReview:
+            review_round += 1
+            ctx = json.loads(prompt)
+            expected = left if review_round == 1 else right
+            assert ctx["claims"][0]["finding"] == expected
+            assert len(ctx["records"]) == 2
+            approved = review_round == 1 or accept_recovery
+            return {"checks": [{"claim": 1, "supported": approved,
+                                "covers": [f"deliv_{review_round}"]}]}
+        assert model in {SynthesisOutput, CompletenessReviewOutput}
+        return {}
+
+    try:
+        runner = NetworkRunner(provider=FakeProvider(handler=handler), database=db,
+                               budget_manager=BudgetManager(db, settings), settings=settings)
+        answer = await runner.run(
+            "Use only the attached records. Can the west and east parcels be handed over?",
+            reference_documents=[
+                ReferenceDocument(doc_id="doc_1", source_ref="doc_1", title="Policy",
+                                  content="Handover requires a signed authorization."),
+                ReferenceDocument(doc_id="doc_2", source_ref="doc_2", title="Register",
+                                  content="The west authorization is signed. The east is a draft."),
+            ],
+        )
+        assert review_round == 2
+        assert answer.verification.answer_complete is accept_recovery
+        assert left in answer.answer
+        assert (right in answer.answer) is accept_recovery
+        trace = await db.get_run_trace(answer.run_id)
+        assert len(trace.plan.agents) == 1
+        assert sum(e.payload.get("operation") == "document_recovery"
+                   for e in trace.events if e.event_type == "model_call_completed") == 1
+    finally:
+        await db.close()
