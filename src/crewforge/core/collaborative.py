@@ -35,6 +35,7 @@ from crewforge.schemas import (
     PlannerOutput,
 )
 from crewforge.tools.discrete import (
+    DiscreteProgram,
     Domain,
     Name,
     SmallInt,
@@ -42,6 +43,11 @@ from crewforge.tools.discrete import (
     _evaluator,
     enumerate_discrete,
     excluded_examples,
+)
+from crewforge.tools.indexed_objective import (
+    IndexedObjective,
+    bound_activity_columns,
+    index_objective_operands,
 )
 from crewforge.tools.linear_allocation import LinearAllocation, recognize_linear_allocation
 from crewforge.tools.model_construction import (
@@ -376,6 +382,9 @@ class ArtifactWorker:
     normalized_threshold: bool = False
     allocation: LinearAllocation | None = None
 
+    def _objective_operands(self):
+        return index_objective_operands(self.sources)
+
     async def _ask(self, agent, kind, schema, context, deadline, *, reserve=1):
         instructions = _FRAGMENT_INSTRUCTIONS[kind.split("_")[0]]
         if self.solver.settings.enable_compact_construction and not self.foundation.scenarios:
@@ -389,6 +398,34 @@ class ArtifactWorker:
                     "Omit constraints with no source. An unconstrained model has an empty list."
                 )
             elif schema is Economics:
+                operands = self._objective_operands()
+                if len(self.foundation.domains) > 1 and operands:
+                    response = await self.solver.executor.execute_structured(
+                        run_id=self.workspace.run_id, actor=agent.agent_id,
+                        operation=f"v62_{kind}", response_model=IndexedObjective,
+                        run_deadline_monotonic=deadline, reserve_calls_after=reserve,
+                        prompt=json.dumps({
+                            "request": self.sources["user_prompt"],
+                            "variables": [d.name for d in self.foundation.domains],
+                            "source_numbers": [n.prompt_record(i)
+                                               for i, n in enumerate(operands, 1)],
+                            "repair": context.get("compiler_defect") or context.get("challenge"),
+                        }, ensure_ascii=False),
+                        system_prompt=(
+                            "Construct a linear objective for the original request. Each term "
+                            "is one decision variable times its per-unit cost or reward. "
+                            "Return direction min or max and terms with variable and "
+                            "coefficient_id from source_numbers. An ID is the number's location, "
+                            "not its value. Use the source number for the requested objective, "
+                            "not a capacity, production amount, or time. Check which item each "
+                            "variable names. Include one term per relevant variable. "
+                            "If the source requires a nonlinear formula or an unsourced unit "
+                            "coefficient, return an empty terms list for symbolic construction. "
+                            "Do not calculate a total or quote text."
+                        ),
+                    )
+                    if response.parsed.terms:
+                        return response.parsed
                 schema = ObjectiveFragment
                 instructions = (
                     "Write the score or cost of ONE assignment, using the domain names. The engine "
@@ -415,11 +452,14 @@ class ArtifactWorker:
         if not deps:
             deps = [self.workspace.get("foundation")]
         symbols = set(re.findall(r"\b[A-Za-z][A-Za-z0-9_]*\b", value.model_dump_json()))
+        bindings = [p.model_dump(mode="json") for p in self.foundation.parameters
+                    if p.name in symbols]
+        if status == "valid" and isinstance(value, IndexedObjective):
+            bindings.extend(value.bindings(self._objective_operands()))
         return await self.workspace.publish(
             kind, task, value, status=status, sources=list(self.sources),
             dependencies=deps, defects=list(defects),
-            bindings=[p.model_dump(mode="json") for p in self.foundation.parameters
-                      if p.name in symbols],
+            bindings=bindings,
             requirements=[
                 d.requirement_ref for i, d in enumerate(plan.deliverables)
                 if d.task_ref == kind or i in planned_refs
@@ -516,6 +556,12 @@ class ArtifactWorker:
             ))
 
     def _component(self, kind, value):
+        if isinstance(value, IndexedObjective):
+            objective = value.expression(
+                {d.name for d in self.foundation.domains}, self._objective_operands(),
+            )
+            return Economics(formulas=[], columns=[], objective=objective,
+                             direction=value.direction)
         if isinstance(value, (ObjectiveFragment, ConstraintFragment)):
             quotations = ([value.evidence] if isinstance(value, ObjectiveFragment) else
                           [item.evidence for item in value.grounded_constraints])
@@ -526,13 +572,19 @@ class ArtifactWorker:
                     if isinstance(value, ObjectiveFragment) else value.operations())
         return value
 
-    def _stored_component(self, name, record):
+    @staticmethod
+    def _component_schema(name, record):
         schema = _COMPONENTS[name]
         if name == "operations" and "grounded_constraints" in record:
             schema = ConstraintFragment
         elif name == "economics" and "evidence" in record:
             schema = ObjectiveFragment
-        return self._component(name, schema.model_validate(record))
+        elif name == "economics" and "terms" in record:
+            schema = IndexedObjective
+        return schema
+
+    def _stored_component(self, name, record):
+        return self._component(name, self._component_schema(name, record).model_validate(record))
 
     def _check_piece(self, kind, value):
         value = self._component(kind, value)
@@ -592,6 +644,18 @@ class ArtifactWorker:
             Queries.model_validate(items["queries"].value) if items["queries"] else None,
             report_columns=self.allocation.columns if self.allocation else None,
         )
+        if not proposal.portfolio and "terms" in items["economics"].value:
+            rows = items["operations"].value.get("grounded_constraints", [])
+            program = proposal.programs[0]
+            if len(rows) == len(program.constraints):
+                columns = bound_activity_columns(
+                    program, [row["evidence"]["exact_text"] for row in rows],
+                )
+                if columns:
+                    checked = DiscreteProgram.model_validate(
+                        program.model_dump() | {"report_columns": columns},
+                    )
+                    proposal = proposal.model_copy(update={"programs": [checked]})
         if proposal.portfolio:
             portfolio = await asyncio.to_thread(enumerate_portfolio, proposal.portfolio,
                                                 deadline=deadline)
@@ -666,7 +730,7 @@ class ArtifactWorker:
                 for index, row in enumerate(items["operations"].value["grounded_constraints"])
                 if index in examples
             ]
-        if self.normalized_threshold or self.allocation:
+        if self.normalized_threshold or self.allocation or "terms" in items["economics"].value:
             try:
                 response = await self.solver.executor.execute_structured(
                     run_id=plan.run_id, actor=agent.agent_id, operation="v6_threshold_audit",
@@ -674,7 +738,10 @@ class ArtifactWorker:
                         "sources": self.sources,
                         "domains": [d.model_dump() for d in self.foundation.domains],
                         "constraints": items["operations"].value,
-                        "objective": items["economics"].value,
+                        "objective": self._stored_component(
+                            "economics", items["economics"].value,
+                        ).model_dump(),
+                        "objective_sources": list(items["economics"].bindings),
                         "result": self.candidate.render(),
                         "requirements": dict(enumerate(self.foundation.requirements)),
                     }, ensure_ascii=False),
@@ -789,8 +856,7 @@ class ArtifactWorker:
             dependent_task = next(t for t in plan.tasks if t.task_ref == entry.kind).model_copy(
                 update={"assigned_agent_id": entry.author},
             )
-            schema = (ObjectiveFragment if entry.kind == "economics" and "evidence" in entry.value
-                      else _COMPONENTS[entry.kind])
+            schema = self._component_schema(entry.kind, entry.value)
             await self._publish(entry.kind, dependent_task, schema.model_validate(entry.value),
                                 parent_versions, plan)
             await self._record_consumption(dependent_task, parent_versions, "recompilation")

@@ -383,3 +383,82 @@ def test_standalone_allocation_rejects_unparsed_constraints_and_scenarios():
     assert not recognize_linear_allocation(ALLOCATION_REQUEST.replace(
         "9 oven hours and 8 prep hours", "9 cooling hours and 8 prep hours"
     ))
+
+
+@pytest.mark.parametrize("baseline", [False, True])
+async def test_multivariable_objective_compiles_source_number_references(tmp_path, baseline):
+    from crewforge.tools.indexed_objective import IndexedObjective, index_objective_operands
+
+    request = (
+        "Minimize integer loading cost. A light bin costs 4 credits. "
+        "A heavy bin costs 9 credits. Choose a and b from 0 to 5, with at least 5 bins "
+        "and at least 1 heavy bin. Report a, b and cost."
+    )
+    observed = []
+    def handler(prompt, schema):
+        if schema is ConstructionPlan:
+            return simple_plan() | {
+                "requirements": ["Optimal cost and bin counts"],
+                "domains": [{"name": symbol, "lower": 0, "upper": 5} for symbol in ("a", "b")],
+            }
+        if schema is ConstraintFragment:
+            return {"grounded_constraints": [
+                {"expression": clause, "evidence": {"source": "user_prompt", "exact_text": quote}}
+                for clause, quote in (("a+b>=5", "at least 5 bins"),
+                                      ("b>=1", "at least 1 heavy bin"))
+            ]}
+        if schema is IndexedObjective:
+            data = json.loads(prompt)
+            terms = []
+            for variable, wording in (("a", "light bin costs"), ("b", "heavy bin costs")):
+                selected = next(x["id"] for x in data["source_numbers"] if wording in x["context"])
+                terms.append({"variable": variable, "coefficient_id": selected})
+            observed.extend(terms)
+            return {"direction": "min", "terms": terms}
+        assert schema is ThresholdAudit
+        data = json.loads(prompt)
+        assert "a=4, b=1" in data["result"] and "optimum 25" in data["result"]
+        assert [(x["variable"], x["value"]) for x in data["objective_sources"]] == [
+            ("a", "4"), ("b", "9"),
+        ]
+        return {"verdict": "accept", "answered": [0], "sources": [
+            {"source": "user_prompt", "exact_text": "A light bin costs 4 credits."},
+        ]}
+
+    result, _, _ = await drive(tmp_path, handler, prompt=request, baseline=baseline,
+                               v7=True, compact=True)
+    assert observed and result.verification.answer_complete
+    assert "a=4, b=1" in result.answer and "optimum 25" in result.answer
+    entries = index_objective_operands({"user_prompt": request})
+    for terms in (
+        [{"variable": "a", "coefficient_id": len(entries) + 1}],
+        [{"variable": "unbound", "coefficient_id": 1}],
+        [{"variable": "a", "coefficient_id": 1}, {"variable": "a", "coefficient_id": 2}],
+    ):
+        invalid = IndexedObjective.model_validate({"direction": "min", "terms": terms})
+        with pytest.raises(ValueError):
+            invalid.expression({"a", "b"}, entries)
+
+
+def test_source_index_retains_exact_offsets_and_bound_activity_reports_only_clear_labels():
+    from crewforge.tools.discrete import DiscreteProgram, render_certificates
+    from crewforge.tools.indexed_objective import bound_activity_columns, index_objective_operands
+
+    source = "Rack clearance 1.25. The cap is 13 handling hours. This also cites 13 proposals."
+    values = index_objective_operands({"appendix": source})
+    assert [value.text for value in values] == ["1.25", "13", "13"]
+    assert all(source[v.start:v.end] == v.text and v.source == "appendix" for v in values)
+    assert values[1].start != values[2].start
+
+    domains = [Domain(name=x, lower=0, upper=3) for x in ("a", "b")]
+    program = Compiler(domains, {}, []).program(
+        domains, ["2*a+3*b<=13", "a<=3", "1<=a+b"], "a+b", "max",
+    )
+    columns = bound_activity_columns(program, [
+        "The cap is 13 handling hours.", "The limit is 3.", "Require 1 shipment total.",
+    ])
+    assert "handling hours" in columns
+    assert "limit" not in columns
+    model = DiscreteProgram.model_validate(program.model_dump() | {"report_columns": columns})
+    cert = enumerate_discrete(model)
+    assert "handling hours: 13" in render_certificates([cert], [model])
