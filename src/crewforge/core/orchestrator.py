@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import json
-import re
 import time
 from datetime import UTC, datetime
 from typing import Protocol
@@ -18,7 +16,7 @@ from crewforge.core.competitive import CompetitiveSolver, use_discrete_path
 from crewforge.core.executor import ModelExecutor, RunDeadlineExceededError
 from crewforge.core.ledger import ClaimLedger
 from crewforge.core.messaging import MessageBus
-from crewforge.core.planner import DOCUMENT_RECONCILER, LeadPlanner, PlanValidationError
+from crewforge.core.planner import LeadPlanner, PlanValidationError
 from crewforge.core.repair import TargetedRepairEngine
 from crewforge.core.requirements import (
     claim_addresses_kind,
@@ -29,13 +27,12 @@ from crewforge.core.retrieval import LocalDocumentRetriever, ReferenceDocument
 from crewforge.core.reviewer import ReviewerPool, repair_feedback
 from crewforge.core.scheduler import DAGScheduler
 from crewforge.core.synthesis import LeadSynthesizer
-from crewforge.core.worker import DocumentReading, SpecialistWorker, _source_passages
+from crewforge.core.worker import SpecialistWorker, records_style_request
 from crewforge.prompts.worker import build_worker_system_prompt
 from crewforge.providers.base import ModelProvider, ProviderError
 from crewforge.schemas import (
     AgentSpec,
     Claim,
-    ClaimCategory,
     ClaimStatus,
     CompletenessReviewOutput,
     ExecutionEvent,
@@ -46,6 +43,7 @@ from crewforge.schemas import (
     ReviewVerdict,
     RunResult,
     RunStatus,
+    RunTrace,
     TaskSpec,
     TaskStatus,
 )
@@ -289,19 +287,6 @@ class NetworkRunner:
             ))
             return
 
-        if any(a.role == DOCUMENT_RECONCILER for a in plan.agents) and all(
-            c.category == ClaimCategory.EXTERNAL_FACT for c in latest
-        ):
-            passages = _source_passages(trace.evidence)
-            if passages:
-                await self._recover_document_deliverables(
-                    run_id=run_id, original_prompt=original_prompt, plan=plan,
-                    tasks_by_item={d.deliverable_id: completed[d.task_ref].task_id
-                                   for d in assigned},
-                    trace=trace, passages=passages, run_deadline_monotonic=run_deadline_monotonic,
-                )
-                return
-
         catalog = build_provenance_catalog(
             original_prompt=original_prompt, verified_evidence=trace.evidence,
             all_claims=trace.claims, tool_records=trace.tool_executions, run_id=run_id,
@@ -400,60 +385,6 @@ class NetworkRunner:
                 "previously_covered": list(covered), "target_deliverables": list(tasks_by_item),
             },
         ))
-        if recovered:
-            await self._reviewer.review_claims(
-                run_id=run_id, original_prompt=original_prompt, plan=plan,
-                target_claims=recovered, run_deadline_monotonic=run_deadline_monotonic,
-            )
-
-    async def _recover_document_deliverables(
-        self, *, run_id, original_prompt, plan, tasks_by_item, trace, passages,
-        run_deadline_monotonic,
-    ) -> None:
-        """One new source-indexed proposal for the remaining document decisions."""
-        verdicts = {(v.claim_id, v.claim_version): repair_feedback(v)
-                    for v in trace.review_verdicts}
-        targets = set(tasks_by_item)
-        prompt = json.dumps({
-            "request": original_prompt,
-            "deliverables": {d.deliverable_id: d.text for d in plan.deliverables
-                             if d.deliverable_id in targets},
-            "records": [{"number": i, "text": p.excerpt}
-                        for i, p in enumerate(passages, 1)],
-            "earlier_candidates": [
-                {"answer": c.statement, "status": c.status.value,
-                 "deliverables": c.requirement_refs,
-                 "review_feedback": verdicts.get((c.claim_id, c.version), "")}
-                for c in trace.claims if targets.intersection(c.requirement_refs)
-            ],
-        }, ensure_ascii=False)
-        try:
-            response = await self._executor.execute_structured(
-                run_id=run_id, actor="lead", operation="document_recovery",
-                response_model=DocumentReading, prompt=prompt, reserve_calls_after=2,
-                run_deadline_monotonic=run_deadline_monotonic,
-                system_prompt=(
-                    "Independently reconcile the original records to answer all open deliverables. "
-                    "Earlier candidates may be wrong. Separate eligibility from completed action, "
-                    "and historical facts from current facts. Give conclusions as self-contained "
-                    "sentences, with reasons. Return one finding per open deliverable, giving "
-                    "answer, passage_numbers referencing the records, and deliverable_refs "
-                    "using the exact keys. Refer only to the supplied records."
-                ),
-            )
-        except (ProviderError, BudgetError, RunDeadlineExceededError) as exc:
-            await self._db.append_event(ExecutionEvent(
-                run_id=run_id, actor="lead", event_type="requirement_recovery_stopped",
-                message=sanitize_error_message(str(exc)),
-            ))
-            return
-        output = response.parsed.proposals(passages, targets)
-        _, recovered, _ = await self._ledger.record_specialist_outputs(
-            run_id=run_id, agent_id="lead", task_id=None, original_prompt=original_prompt,
-            dependency_findings_text="", plan_assumptions=plan.assumptions,
-            evidence_proposals=output.evidence_proposals, claim_proposals=output.claims,
-            recovery_tasks=tasks_by_item,
-        )
         if recovered:
             await self._reviewer.review_claims(
                 run_id=run_id, original_prompt=original_prompt, plan=plan,
@@ -661,12 +592,8 @@ class NetworkRunner:
 
             compact = (self._settings.enable_compact_construction
                        and self._settings.enable_v7_collaboration)
-            reconcile_documents = bool(
-                compact and ingested_docs and re.search(
-                    r"\b(?:use|rely on) only (?:the )?(?:attached|provided|supplied)\b",
-                    cleaned_prompt, re.I,
-                ) and _source_passages(ingested_docs)
-            )
+            reconcile_documents = bool(compact and ingested_docs
+                                       and records_style_request(cleaned_prompt))
             planner_prompt = cleaned_prompt
             if ingested_docs and compact:
                 # Scope the question before the model sees candidate answers in the records.
@@ -748,10 +675,7 @@ class NetworkRunner:
                     plan=plan,
                     run_deadline_monotonic=run_deadline_monotonic,
                 )
-                document_recovery = reconcile_documents and all(
-                    c.category == ClaimCategory.EXTERNAL_FACT for c in all_claims_pre_review
-                )
-                if review_outcome.blocking_claims and not document_recovery:
+                if review_outcome.blocking_claims and not reconcile_documents:
                     if self._settings.enable_targeted_repair:
                         claimed = {ref for c in all_claims_pre_review for ref in c.requirement_refs}
                         # Reserve completion and review for entirely missing deliverables.
@@ -792,14 +716,22 @@ class NetworkRunner:
                 plan.deliverables and self._settings.enable_independent_review
                 and self._settings.enable_targeted_repair
             ):
-                await self._recover_missing_deliverables(
-                    run_id=resolved_run_id, original_prompt=cleaned_prompt, plan=plan,
-                    tasks=sched_outcome.tasks_by_id, run_deadline_monotonic=run_deadline_monotonic,
-                )
-                await self._review_remaining_coverage(
-                    run_id=resolved_run_id, original_prompt=cleaned_prompt, plan=plan,
-                    run_deadline_monotonic=run_deadline_monotonic,
-                )
+                if reconcile_documents:
+                    await self._repair.recover_document_atoms(
+                        run_id=resolved_run_id, original_prompt=cleaned_prompt, plan=plan,
+                        tasks=sched_outcome.tasks_by_id,
+                        run_deadline_monotonic=run_deadline_monotonic,
+                    )
+                else:
+                    await self._recover_missing_deliverables(
+                        run_id=resolved_run_id, original_prompt=cleaned_prompt, plan=plan,
+                        tasks=sched_outcome.tasks_by_id,
+                        run_deadline_monotonic=run_deadline_monotonic,
+                    )
+                    await self._review_remaining_coverage(
+                        run_id=resolved_run_id, original_prompt=cleaned_prompt, plan=plan,
+                        run_deadline_monotonic=run_deadline_monotonic,
+                    )
 
             trace_snapshot = await self._db.get_run_trace(resolved_run_id)
             assert trace_snapshot is not None
@@ -822,6 +754,16 @@ class NetworkRunner:
             synthesis_error: str | None = None
             used_fallback = False
             synthesis_mode = "model_synthesis"
+            async def recover_document(gaps: dict[str, str]) -> RunTrace | None:
+                if not self._settings.enable_targeted_repair:
+                    return None
+                recovered = await self._repair.recover_document_atoms(
+                    run_id=resolved_run_id, original_prompt=cleaned_prompt, plan=plan,
+                    tasks=sched_outcome.tasks_by_id, audit_missing=gaps,
+                    run_deadline_monotonic=run_deadline_monotonic,
+                )
+                return await self._db.get_run_trace(resolved_run_id) if recovered else None
+
             try:
                 gate_result, synthesis_mode = await self._synthesizer.synthesize_and_gate(
                     run_id=resolved_run_id,
@@ -839,6 +781,8 @@ class NetworkRunner:
                     allow_deterministic_fast_path=(
                         self._settings.enable_deterministic_synthesis_fast_path
                     ),
+                    audit_document_answer=reconcile_documents,
+                    recover_document=recover_document if reconcile_documents else None,
                     run_deadline_monotonic=run_deadline_monotonic,
                 )
             except (BudgetError, RunDeadlineExceededError, ProviderError) as exc:
@@ -898,7 +842,8 @@ class NetworkRunner:
             revision_attempts = sum(
                 1
                 for ev in trace_snapshot.events
-                if ev.event_type == "budget_reserved" and ev.payload.get("operation") == "revision"
+                if ev.event_type == "budget_reserved"
+                and ev.payload.get("operation") in {"revision", "document_atom_repair"}
             )
             persisted_claim_versions = sum(1 for c in trace_snapshot.claims if c.version > 1)
             accepted_revisions = sum(

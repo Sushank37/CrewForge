@@ -1,0 +1,360 @@
+"""Scripted failure and negative controls for the ordinary network release path."""
+
+import json
+import re
+
+import pytest
+
+from crewforge.config import CrewForgeSettings
+from crewforge.core.budget import BudgetManager
+from crewforge.core.orchestrator import NetworkRunner
+from crewforge.core.planner import DocumentPlan
+from crewforge.core.retrieval import ReferenceDocument
+from crewforge.core.reviewer import DocumentReview
+from crewforge.core.synthesis import DocumentAnswerAudit
+from crewforge.core.worker import DocumentReading, records_style_request
+from crewforge.providers.base import ProviderResponseError
+from crewforge.schemas import (
+    ClaimCategory,
+    PlannerOutput,
+    ReviewerBatchOutput,
+    RevisionOutput,
+    SpecialistOutput,
+)
+from crewforge.storage.database import Database
+from tests.fake_provider import FakeProvider
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("site", "reorder", "block"), [("Harbor", False, False), ("Inlet", True, False),
+                                  ("Summit", True, True)],
+)
+async def test_record_atoms_survive_schema_conflicts_and_are_audited(
+    tmp_path, site, reorder, block,
+):
+    settings = CrewForgeSettings(
+        _env_file=None, db_path=tmp_path / "runs.sqlite",
+        enable_v7_collaboration=True, enable_compact_construction=True,
+        max_retries=0, separate_review_dimensions=False,
+    )
+    records = [
+        ("Routing rule", "A supervisor may delegate to an engineer by a signed amendment."),
+        ("Latest register", f"{site} accepted the signed dispatch amendment."),
+        ("Obsolete record", "The original register limits dispatch to the supervisor."),
+        ("Other site", "Offshore signed the calibration exception."),
+    ]
+    if reorder:
+        records.reverse()
+    good = f"{site} may dispatch under the signed amendment."
+    needed = "The engineer must log the delegated dispatch."
+    wrong = f"{site} also has the calibration exception."
+    stale = "The original restriction still prohibits delegation."
+    log_rule = "A delegated dispatch must be logged by the engineer."
+    records.append(("Logging rule", log_rule))
+    calls = []
+
+    def handler(prompt, model):
+        calls.append(model.__name__)
+        if model is DocumentPlan:
+            return {"deliverables": ["Explain dispatch permission and the logging obligation"]}
+        ctx = json.loads(prompt)
+        if model is DocumentReading:
+            passages = ctx.get("passages", ctx.get("records", []))
+            passage_map = {p["text"]: p["number"] for p in passages}
+
+            def finding(answer, citations):
+                return {"answer": answer, "deliverable_refs": ["deliv_1"],
+                        "passage_numbers": [passage_map[c] for c in citations]}
+
+            if "missing_parts" in ctx:
+                assert ctx["approved_atoms_to_keep"] == [good]
+                assert "logging" in repr(ctx["missing_parts"])
+                return {"findings": [finding(needed, [log_rule])]}
+            return {"findings": [
+                finding(good, [records[0][1], f"{site} accepted the signed dispatch amendment."]),
+                finding(wrong, ["Offshore signed the calibration exception."]),
+                finding(stale, ["The original register limits dispatch to the supervisor."]),
+                finding("An overlong finding " + "adds further details " * 16 + "because,",
+                        [log_rule]),
+                {"answer": "This has a fabricated passage.", "deliverable_refs": ["deliv_1"],
+                 "passage_numbers": [500]},
+            ]}
+        if model is DocumentReview:
+            checks = []
+            for claim in ctx["claims"]:
+                text = claim["finding"]
+                check = {"claim": claim["claim"], "supported": text not in {wrong, stale}}
+                if text == good:
+                    check["missing_part"] = "The logging obligation still needs a finding."
+                    check["covers"] = ["deliv_1"]
+                if text == wrong:
+                    check["correction"] = "This exception belongs to a different entity."
+                if text == stale:
+                    check["correction"] = "The signed amendment supersedes the restriction."
+                checks.append(check)
+            if any(c["finding"] == good for c in ctx["claims"]):
+                conflict = next(i for i in checks if not i["supported"])
+                checks += [checks[0], {**conflict, "supported": True},
+                           {"claim": -4, "supported": True}, {"claim": 400, "supported": False}]
+            return {"checks": checks}
+        assert model is DocumentAnswerAudit
+        assert [entry["text"] for entry in ctx["answer"]] == [good, needed]
+        return {"safe": not block, "complete": not block,
+                "covered_deliverable_ids": ["deliv_1"],
+                "reason": "Independent check of both jointly displayed propositions."}
+
+    db = Database(settings.db_path)
+    try:
+        await db.initialize()
+        runner = NetworkRunner(
+            provider=FakeProvider(handler=handler), database=db,
+            budget_manager=BudgetManager(db, settings), settings=settings,
+        )
+        result = await runner.run(
+            "Use the attached policy and register. Determine whether dispatch is allowed "
+            "and explain any logging obligation.",
+            reference_documents=[
+                ReferenceDocument(
+                    doc_id=f"doc_{i}", source_ref=f"doc_{i}", title=title, content=body,
+                )
+                for i, (title, body) in enumerate(records, 1)
+            ],
+        )
+        trace = await db.get_run_trace(result.run_id)
+        assert trace is not None
+    finally:
+        await db.close()
+
+    assert calls.count("DocumentReview") == 3  # initial, conflicting index only, repaired atom
+    assert calls.count("DocumentReading") == 2  # original proposals and one missing-part repair
+    assert "SynthesisOutput" not in calls
+    assert result.verification.answer_complete is (not block)
+    assert (good in result.answer) is (not block)
+    assert (needed in result.answer) is (not block)
+    assert trace.honesty_gate.release_mode == ("blocked" if block else "full")
+    assert wrong not in result.answer and stale not in result.answer
+    assert not any("because," in c.statement or "fabricated passage" in c.statement
+                   for c in trace.claims)
+    atom = next(c for c in trace.claims if c.statement == good)
+    assert atom.category == ClaimCategory.INFERENCE and atom.premise_refs
+    individual = next(v for v in trace.review_verdicts if v.claim_id == atom.claim_id)
+    assert individual.decision.value == "approve"
+    assert individual.required_correction == "The logging obligation still needs a finding."
+    assert not individual.covered_deliverable_refs
+    for text in (wrong, stale):
+        rejected = next(c for c in trace.claims if c.statement == text)
+        assert rejected.status.value == "rejected"
+
+
+@pytest.mark.asyncio
+async def test_illustrative_math_repairs_undefined_binding_and_rejects_factual_reuse(tmp_path):
+    settings = CrewForgeSettings(
+        _env_file=None, db_path=tmp_path / "runs.sqlite", max_retries=0,
+        separate_review_dimensions=False, max_model_calls_per_run=12,
+        enable_deterministic_synthesis_fast_path=True,
+    )
+    statement = "Example: Starting at 3 for 10, the next estimate is 3.1667."
+    factual = "The measured value of the physical sample is 3.1667."
+    explanation = "Average the current estimate with the input divided by that estimate."
+    revised_ids = []
+
+    def calculation(expression):
+        return {
+            "expression": expression, "proposed_result": "3.1667",
+            "variable_bindings": [
+                {"name": "n", "value": 10, "provenance_ref": "illustrative"},
+                {"name": "guess", "value": 3, "provenance_ref": "illustrative"},
+                {"name": "places", "value": 4, "provenance_ref": "illustrative"},
+            ],
+        }
+
+    def handler(prompt, model):
+        if model is PlannerOutput:
+            return {
+                "goal": "Explain and demonstrate the update",
+                "user_requirements": ["Explain and demonstrate the update"],
+                "acceptance_criteria": ["Explain and compute"],
+                "agents": [{"agent_ref": "a1", "role": "Analyst", "instructions": "Solve.",
+                            "capabilities": ["analysis"]}],
+                "tasks": [{"task_ref": "t1", "title": "Demonstrate", "description": "Solve.",
+                           "assigned_agent_ref": "a1", "expected_deliverables": ["Update"]}],
+                "deliverables": [
+                    {"deliverable_id": "deliv_1", "requirement_ref": "req_1", "task_ref": "t1",
+                     "kind": "calculation", "text": "Demonstrate one update"},
+                    {"deliverable_id": "deliv_2", "requirement_ref": "req_1", "task_ref": "t1",
+                     "kind": "explanation", "text": "Explain the rule"},
+                ],
+            }
+        if model is SpecialistOutput:
+            return {"findings": explanation, "claims": [
+                {"statement": statement, "category": "computation", "requirement_refs": ["deliv_1"],
+                 "computation": calculation("round(avg(guess,n/divisor),places)")},
+                {"statement": explanation, "category": "logical_inference",
+                 "requirement_refs": ["deliv_2"]},
+                {"statement": factual, "category": "logical_inference",
+                 "premise_claim_ids": ["clm_1"]},
+            ]}
+        if model is RevisionOutput:
+            assert "Undefined variable 'divisor'" in prompt
+            claim_id, version = re.search(
+                r"Target claim: claim_id=(\w+), expected_version=(\d+)", prompt,
+            ).groups()
+            revised_ids.append(claim_id)
+            return {"updated_findings": statement, "revisions": [{
+                "target_claim_id": claim_id, "expected_version": int(version),
+                "new_statement": statement,
+                "computation": calculation("round(avg(guess,n/guess),places)"),
+                "revision_notes": "Use the current estimate as the divisor.",
+            }]}
+        assert model is ReviewerBatchOutput
+        # The two targets are reviewed in separate calls. Fake the semantic check,
+        # leaving real expression and lineage validation to the production toolkit.
+        deliverable = "deliv_1" if statement in prompt else "deliv_2"
+        return {"verdicts": [{"claim_id": "c1", "decision": "approve",
+                             "rationale": "Checked the update.", "covered_deliverable_refs":
+                                 [deliverable]}]}
+
+    db = Database(settings.db_path)
+    try:
+        await db.initialize()
+        runner = NetworkRunner(
+            provider=FakeProvider(handler=handler), database=db,
+            budget_manager=BudgetManager(db, settings), settings=settings,
+        )
+        result = await runner.run("Explain the square-root averaging update with a worked example.")
+        trace = await db.get_run_trace(result.run_id)
+        assert trace is not None
+    finally:
+        await db.close()
+    assert len(revised_ids) == 1
+    assert result.verification is not None, result.error
+    assert result.verification.answer_complete is True
+    assert statement in result.answer and explanation in result.answer
+    assert factual not in result.answer
+    assert any(not t.success and "Undefined variable" in t.error for t in trace.tool_executions)
+    assert any(t.success and t.computed_result == "3.1667" for t in trace.tool_executions)
+
+
+@pytest.mark.asyncio
+async def test_structured_output_limit_retries_once_even_with_zero_transport_retries(tmp_path):
+    from crewforge.core.executor import ModelExecutor
+
+    settings = CrewForgeSettings(_env_file=None, db_path=tmp_path / "limit.sqlite",
+                                 max_retries=0, max_output_tokens=1700)
+    attempts = 0
+
+    class RecordingProvider(FakeProvider):
+        caps = []
+
+        async def generate_structured(self, prompt, response_model, **kwargs):
+            self.caps.append(kwargs["max_output_tokens"])
+            return await super().generate_structured(prompt, response_model, **kwargs)
+
+    def handler(_, model):
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise ProviderResponseError("max_output_tokens", code="truncated_response",
+                                        provider="fake", model="fake-model")
+        assert model is DocumentPlan
+        return {"deliverables": ["Determine eligibility"]}
+
+    db = Database(settings.db_path)
+    try:
+        await db.initialize()
+        await db.create_run(
+            run_id="truncation", prompt="Decide", mode="network", config=settings.to_run_config(),
+        )
+        provider = RecordingProvider(handler=handler)
+        executor = ModelExecutor(provider=provider, database=db,
+                                 budget_manager=BudgetManager(db, settings), settings=settings)
+        result = await executor.execute_structured(
+            run_id="truncation", actor="lead", operation="planner", prompt="Decide",
+            response_model=DocumentPlan, max_output_tokens=850,
+        )
+        assert result.parsed.deliverables == ["Determine eligibility"]
+        assert provider.caps == [850, 1700]
+    finally:
+        await db.close()
+
+
+def test_records_routing_requires_reconciliation_intent():
+    assert records_style_request("Determine current authority under the corrected register.")
+    assert records_style_request("Rely on the attachments and explain the conflicting entries.")
+    assert not records_style_request("Translate the attached records into Spanish.")
+    assert not records_style_request("Write an unrelated sorting program.")
+
+
+@pytest.mark.asyncio
+async def test_whole_answer_audit_requests_only_missing_atom(tmp_path):
+    settings = CrewForgeSettings(
+        _env_file=None, db_path=tmp_path / "calibration.sqlite",
+        enable_v7_collaboration=True, enable_compact_construction=True,
+        separate_review_dimensions=False, max_retries=0,
+    )
+    sources = [
+        "A borrowed gauge needs a current calibration and a supervisor's counter-entry.",
+        "This gauge was calibrated at the home lab this morning.",
+        "The storage clerk recorded 20 degrees Celsius for a different gauge.",
+        "A supervisor's counter-entry is missing from the transfer docket.",
+    ]
+    calibrated = "The borrowed gauge has a current calibration."
+    unavailable = "The borrowed gauge cannot be used until a supervisor makes a counter-entry."
+    counts = {"audit": 0, "repair": 0}
+
+    def handler(prompt, model):
+        if model is DocumentPlan:
+            return {"deliverables": ["Determine usability and all outstanding prerequisites"]}
+        ctx = json.loads(prompt)
+        if model is DocumentReading:
+            is_repair = "missing_parts" in ctx
+            if is_repair:
+                counts["repair"] += 1
+                assert ctx["approved_atoms_to_keep"] == [calibrated]
+                assert ctx["missing_parts"] == {"deliv_1": ["Determine counter-entry status."]}
+            return {"findings": [{
+                "answer": unavailable if is_repair else calibrated,
+                "passage_numbers": [1, 4] if is_repair else [1, 2],
+                "deliverable_refs": ["deliv_1"],
+            }]}
+        if model is DocumentReview:
+            return {"checks": [{"claim": c["claim"], "supported": True} for c in ctx["claims"]]}
+        assert model is DocumentAnswerAudit
+        counts["audit"] += 1
+        complete = counts["audit"] == 2
+        assert [claim["text"] for claim in ctx["answer"]] == (
+            [calibrated, unavailable] if complete else [calibrated]
+        )
+        return {"safe": True, "complete": complete, "reason": "Checked the transfer records.",
+                "missing_parts": [] if complete else [
+                    {"deliverable_id": "deliv_1", "missing_part": "Determine counter-entry status."}
+                ], "covered_deliverable_ids": ["deliv_1"] if complete else []}
+
+    db = Database(settings.db_path)
+    try:
+        await db.initialize()
+        runner = NetworkRunner(provider=FakeProvider(handler=handler), database=db,
+                               budget_manager=BudgetManager(db, settings), settings=settings)
+        result = await runner.run(
+            "Which requirements for using the borrowed gauge are valid, and what is missing?",
+            reference_documents=[
+                ReferenceDocument(doc_id="doc_1", source_ref="doc_1", title="Transfer docket",
+                                  content=" ".join(sources)),
+            ],
+        )
+    finally:
+        await db.close()
+    assert counts == {"audit": 2, "repair": 1}
+    assert result.verification.answer_complete
+    assert calibrated in result.answer and unavailable in result.answer
+    assert "[doc_1]" in result.answer
+
+
+def test_worker_prompt_has_no_case_specific_reconciliation_instruction():
+    from pathlib import Path
+
+    path = Path(__file__).resolve().parents[1] / "src/crewforge/core/worker.py"
+    prompt_source = path.read_text().casefold()
+    assert "roster eligibility from signatures" not in prompt_source
+    assert "crates" not in prompt_source and "humidity" not in prompt_source

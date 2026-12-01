@@ -1621,7 +1621,6 @@ def test_phase5e_compact_protocol_evidence_lineage_recovery_and_telemetry(tmp_pa
                         model="fake-model",
                         usage=UsageMetrics(input_tokens=100, output_tokens=4096),
                     )
-                assert "TRUNCATION RECOVERY" in prompt
                 return {
                     "findings": "Regular capacity is 3600 orders.",
                     "claims": [
@@ -1698,7 +1697,9 @@ def test_phase5e_compact_protocol_evidence_lineage_recovery_and_telemetry(tmp_pa
         trace = await db.get_run_trace(res.run_id)
         assert trace is not None
         ev_types = [e.event_type for e in trace.events]
-        assert "truncation_recovery_attempted" in ev_types
+        retry = next(e for e in trace.events if e.event_type == "truncation_recovery_attempted")
+        assert retry.payload["operation"] == "worker"
+        assert retry.payload["max_output_tokens"] > retry.payload["previous_max_output_tokens"]
         assert ev_types.index("synthesis_completed") < ev_types.index("stages_executed_summary")
         summary_ev = [e for e in trace.events if e.event_type == "stages_executed_summary"][-1]
         assert "honesty_gate_and_synthesis" in summary_ev.payload["stage_telemetry"]

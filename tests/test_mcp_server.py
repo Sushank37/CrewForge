@@ -39,7 +39,7 @@ async def test_mcp_stdio_client_discovery_solve_baseline_and_trace(
     db_path = tmp_path / "mcp_stdio.db"
     env = os.environ.copy()
     env["CREWFORGE_DB_PATH"] = str(db_path)
-    env["PYTHONPATH"] = str(REPO_ROOT)
+    env["PYTHONPATH"] = os.pathsep.join((str(REPO_ROOT / "src"), str(REPO_ROOT)))
 
     server_params = StdioServerParameters(
         command=sys.executable,

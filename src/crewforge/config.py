@@ -141,6 +141,10 @@ class CrewForgeSettings(BaseSettings):
     max_retries: int = Field(default=0, ge=0, le=10)
     max_concurrency: int = Field(default=3, ge=1, le=32)
     max_output_tokens: int = Field(default=1024, ge=1, le=128000)
+    structured_recovery_max_output_tokens: int = Field(
+        default=8192, ge=1, le=128000,
+        description="Hard ceiling for the one structured output-limit recovery attempt.",
+    )
 
     planner_max_output_tokens: int | None = Field(default=None, ge=1, le=128000)
     worker_max_output_tokens: int | None = Field(default=None, ge=1, le=128000)

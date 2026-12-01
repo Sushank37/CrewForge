@@ -81,6 +81,7 @@ class ModelExecutor:
         temperature: float | None = None,
         timeout_seconds: float | None = None,
         reserve_calls_after: int = 0,
+        expand_truncated_output: bool = True,
         run_deadline_monotonic: float | None = None,
     ) -> StructuredGenerationResult[T]:
         """Run a structured generation call with per-attempt reservation and bounded retries."""
@@ -90,6 +91,8 @@ class ModelExecutor:
         max_retries = self._settings.max_retries
 
         attempt_index = 0
+        transport_retries = 0
+        expanded_output = False
         while True:
             if reserve_calls_after:
                 usage = await self._db.get_budget_summary(run_id)
@@ -251,8 +254,9 @@ class ModelExecutor:
                     and time.monotonic() >= run_deadline_monotonic
                 ):
                     raise RunDeadlineExceededError("Run deadline elapsed after timeout.") from exc
-                if attempt_index >= max_retries:
+                if transport_retries >= max_retries:
                     raise err from exc
+                transport_retries += 1
 
             except RunDeadlineExceededError:
                 elapsed_ms = (time.perf_counter() - attempt_start) * 1000.0
@@ -270,6 +274,8 @@ class ModelExecutor:
                 elapsed_ms = (time.perf_counter() - attempt_start) * 1000.0
                 total_retries = attempt_index + max(0, int(err.retries_attempted))
                 err.retries_attempted = total_retries
+                if expanded_output:
+                    err.response_metadata["output_expansion_attempted"] = True
                 await self._budget.reconcile_failure(
                     reservation,
                     billing_known_unbilled=(err.billing_outcome == "unbilled"),
@@ -293,8 +299,31 @@ class ModelExecutor:
                         },
                     )
                 )
-                if not err.retryable or attempt_index >= max_retries:
+                # A complete HTTP response can still be truncated. Count and reserve the
+                # new call normally, separately from transport retries.
+                limit = min(self._settings.structured_recovery_max_output_tokens, bounded_out * 2)
+                if (
+                    expand_truncated_output and err.code == "truncated_response"
+                    and not expanded_output
+                    and bounded_out < limit
+                ):
+                    expanded_output = True
+                    await self._db.append_event(ExecutionEvent(
+                        run_id=run_id, actor=actor, event_type="truncation_recovery_attempted",
+                        message="Retrying a truncated structured response with a larger limit.",
+                        payload={"operation": operation, "previous_max_output_tokens": bounded_out,
+                                 "max_output_tokens": limit},
+                    ))
+                    bounded_out = limit
+                    system_prompt = (system_prompt or "") + (
+                        "\nTRUNCATION RECOVERY: Return a complete, compact structured response. "
+                        "Preserve each required result and its supporting evidence."
+                    )
+                    attempt_index += 1
+                    continue
+                if not err.retryable or transport_retries >= max_retries:
                     raise
+                transport_retries += 1
 
             except Exception as exc:
                 elapsed_ms = (time.perf_counter() - attempt_start) * 1000.0

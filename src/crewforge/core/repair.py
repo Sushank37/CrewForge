@@ -3,17 +3,22 @@
 from __future__ import annotations
 
 import ast
+import json
 import time
 from dataclasses import dataclass, field
 from graphlib import TopologicalSorter
 
 from crewforge.config import CrewForgeSettings, sanitize_error_message
+from crewforge.core.budget import BudgetError
 from crewforge.core.claim_graph import ClaimDependencyGraph
-from crewforge.core.executor import ModelExecutor
+from crewforge.core.executor import ModelExecutor, RunDeadlineExceededError
 from crewforge.core.ledger import ClaimLedger, ClaimRevisionError
 from crewforge.core.messaging import MessageBus
+from crewforge.core.requirements import reviewed_deliverables
 from crewforge.core.reviewer import ReviewerPool, repair_feedback
+from crewforge.core.worker import DocumentReading, _source_passages
 from crewforge.prompts.worker import build_worker_system_prompt
+from crewforge.providers.base import ProviderError
 from crewforge.schemas import (
     AgentSpec,
     ArithmeticRequest,
@@ -23,8 +28,11 @@ from crewforge.schemas import (
     Evidence,
     ExecutionEvent,
     ExecutionPlan,
+    ReviewDecision,
     ReviewVerdict,
     RevisionOutput,
+    TaskSpec,
+    TaskStatus,
     ToolExecutionRecord,
     VerificationStatus,
 )
@@ -240,6 +248,81 @@ class TargetedRepairEngine:
         self._settings = settings
         self._graph = ClaimDependencyGraph(database)
 
+    async def recover_document_atoms(
+        self, *, run_id: str, original_prompt: str, plan: ExecutionPlan,
+        tasks: dict[str, TaskSpec], run_deadline_monotonic: float | None,
+        audit_missing: dict[str, str] | None = None,
+    ) -> bool:
+        """One repair wave for failed propositions and specific missing answer parts."""
+        trace = await self._db.get_run_trace(run_id)
+        if self._settings.max_revision_rounds <= 0:
+            return False
+        if trace is None or not (passages := _source_passages(trace.evidence)):
+            return False
+        if any(e.event_type == "budget_reserved"
+               and e.payload.get("operation") == "document_atom_repair" for e in trace.events):
+            return False
+        covered = reviewed_deliverables(plan, trace.claims, trace.review_verdicts)
+        completed = {t.task_ref: t.task_id for t in tasks.values()
+                     if t.status == TaskStatus.COMPLETED}
+        latest = {c.claim_id: c for c in sorted(trace.claims, key=lambda c: c.version)}
+        supported = [c for c in latest.values() if c.status == ClaimStatus.SUPPORTED]
+        defects: dict[str, list[str]] = {}
+        for v in trace.review_verdicts:
+            claim = latest.get(v.claim_id)
+            if claim is None or claim.version != v.claim_version:
+                continue
+            detail = v.required_correction or (
+                v.rationale if v.decision != ReviewDecision.APPROVE else None
+            )
+            if detail:
+                for ref in claim.requirement_refs:
+                    defects.setdefault(ref, []).append(detail)
+        items = {d.deliverable_id: d for d in plan.deliverables
+                 if d.deliverable_id not in covered and d.task_ref in completed}
+        # A group of sound atoms may already answer the item. Leave those to the
+        # whole-answer check unless a reviewer identified a specific missing part.
+        items = {ref: d for ref, d in items.items() if ref in defects
+                 or not any(ref in c.requirement_refs for c in supported)}
+        if audit_missing is not None:
+            items = {d.deliverable_id: d for d in plan.deliverables
+                     if d.deliverable_id in audit_missing and d.task_ref in completed}
+            defects.update({ref: [reason] for ref, reason in audit_missing.items()})
+        if not items:
+            return False
+        prompt = json.dumps({
+            "request": original_prompt,
+            "deliverables": {ref: d.text for ref, d in items.items()},
+            "missing_parts": {ref: defects.get(ref, ["No independently approved answer yet."])
+                              for ref in items},
+            "approved_atoms_to_keep": [c.statement for c in supported if c.requirement_refs],
+            "records": [{"number": n, "text": p.excerpt} for n, p in enumerate(passages, 1)],
+        }, ensure_ascii=False)
+        try:
+            response = await self._executor.execute_structured(
+                run_id=run_id, actor="lead", operation="document_atom_repair",
+                prompt=prompt, response_model=DocumentReading, reserve_calls_after=2,
+                system_prompt="Propose only the missing or corrected propositions. Preserve "
+                "the approved atoms. Use one complete sentence per finding and cite the "
+                "numbered passages for the rule and its application. Fix only listed defects.",
+                run_deadline_monotonic=run_deadline_monotonic,
+            )
+        except (BudgetError, ProviderError, RunDeadlineExceededError):
+            return False
+        output = response.parsed.proposals(passages, set(items))
+        _, claims, _ = await self._ledger.record_specialist_outputs(
+            run_id=run_id, agent_id="lead", task_id=None, original_prompt=original_prompt,
+            dependency_findings_text="", plan_assumptions=plan.assumptions,
+            evidence_proposals=output.evidence_proposals, claim_proposals=output.claims,
+            recovery_tasks={ref: completed[item.task_ref] for ref, item in items.items()},
+        )
+        if claims:
+            await self._reviewer.review_claims(
+                run_id=run_id, original_prompt=original_prompt, plan=plan, target_claims=claims,
+                run_deadline_monotonic=run_deadline_monotonic,
+            )
+        return bool(claims)
+
     async def resolve_disputes(
         self,
         *,
@@ -275,6 +358,15 @@ class TargetedRepairEngine:
             key=lambda c: (0 if c.requirement_refs else 1, c.created_at),
         )
         repair_attempts: dict[str, int] = {}
+        invalid_arithmetic = {
+            t.tool_execution_id for t in trace.tool_executions
+            if not t.success or not t.inputs_grounded or t.matches_proposed is False
+        }
+        one_attempt = {
+            c.claim_id for c in blocking_claims if invalid_arithmetic.intersection(
+                c.tool_execution_ids
+            )
+        }
         max_waves = max(
             self._settings.max_revision_rounds * 2,
             self._settings.max_revision_rounds + 2,
@@ -619,7 +711,8 @@ class TargetedRepairEngine:
                 if (
                     latest_c.status in {ClaimStatus.REJECTED, ClaimStatus.ASSERTED}
                     and repair_attempts.get(latest_c.claim_id, 0)
-                    < self._settings.max_revision_rounds
+                    < (1 if latest_c.claim_id in one_attempt
+                       else self._settings.max_revision_rounds)
                 ):
                     next_pending_map[latest_c.claim_id] = latest_c
             pending_blocking = list(next_pending_map.values())

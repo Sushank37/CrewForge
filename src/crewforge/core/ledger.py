@@ -28,6 +28,7 @@ from crewforge.tools.arithmetic import (
     DeterministicArithmeticTool,
     ProvenanceCatalog,
     build_provenance_catalog,
+    is_illustrative,
     make_tool_target,
 )
 
@@ -246,7 +247,7 @@ class ClaimLedger:
                 claim_tool_records[idx] = rec
                 all_new_tool_records.append(rec)
                 target = make_tool_target(rec)
-                ready = ready and target.is_trusted
+                ready = ready and target.is_trusted and not is_illustrative(rec)
                 if prop_claim.category == ClaimCategory.COMPUTATION:
                     # Even a failed intermediate has an identity. Preserve its edge for
                     # revalidation without ever treating the failed result as an operand.

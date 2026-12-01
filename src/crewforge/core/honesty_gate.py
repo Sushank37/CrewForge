@@ -30,7 +30,9 @@ from crewforge.schemas import (
 from crewforge.storage.database import Database
 from crewforge.tools.arithmetic import (
     arithmetic_lineage_issue,
+    example_matches_statement,
     extract_numbers_from_text,
+    is_illustrative,
     make_tool_target,
 )
 from crewforge.tools.discrete import matches_search_record
@@ -161,6 +163,8 @@ class HonestyGate:
         extra_missing: list[str],
         uncertainties: list[str],
         is_partial_run: bool,
+        answer_audit_block: str | None = None,
+        answer_audit_complete: bool | None = None,
     ) -> HonestyGateResult:
         """Audit structured synthesis against persisted claims, tools, and verdicts."""
         all_claims = [c for c in all_claims if c.run_id == run_id]
@@ -270,6 +274,9 @@ class HonestyGate:
                         or premise.verification_status == VerificationStatus.STALE_PENDING_REVIEW
                     ):
                         return False
+                    if any(t in tool_by_id and is_illustrative(tool_by_id[t])
+                           for t in premise.tool_execution_ids):
+                        return False
                     if premise.is_material:
                         reviews = verdicts_by_key.get((premise.claim_id, premise.version), [])
                         if premise.status != ClaimStatus.SUPPORTED or not reviews or any(
@@ -294,12 +301,12 @@ class HonestyGate:
             if evd.verified_in_input and evd.source_type in {"user_prompt", "external_retrieved"}:
                 allowed_numbers.update(extract_numbers_from_text(evd.excerpt))
         for tid, rec in current_calculations.items():
-            if tool_owners[tid].category == ClaimCategory.COMPUTATION:
+            if tool_owners[tid].category == ClaimCategory.COMPUTATION and not is_illustrative(rec):
                 allowed_numbers.update(extract_numbers_from_text(rec.computed_result or ""))
         for claim in supported_claims:
-            if claim.category != ClaimCategory.RECOMMENDATION and (
-                _arithmetic_premises_current(claim)
-            ) and (
+            if claim.category != ClaimCategory.RECOMMENDATION and not any(
+                t in tool_by_id and is_illustrative(tool_by_id[t]) for t in claim.tool_execution_ids
+            ) and _arithmetic_premises_current(claim) and (
                 claim.category != ClaimCategory.COMPUTATION or any(
                     tid in current_calculations for tid in claim.tool_execution_ids
                 )
@@ -456,6 +463,15 @@ class HonestyGate:
                         f"Conditional conclusion '{cid}' contains unverified "
                         f"number(s): {extra_cond_nums[:2]}.",
                     )
+
+            examples = [tool_by_id[tid] for tid in latest.tool_execution_ids
+                        if tid in tool_by_id and is_illustrative(tool_by_id[tid])]
+            if examples and (
+                latest.category != ClaimCategory.COMPUTATION
+                or any(not example_matches_statement(t, latest.statement) for t in examples)
+                or expected_segment_type == "recommendation"
+            ):
+                return None, "Illustrations need matching values in a labelled example."
 
             if require_supported or expected_segment_type == "recommendation":
                 if require_supported and (
@@ -662,7 +678,7 @@ class HonestyGate:
 
         # Fill only unrepresented, independently endorsed deliverables. Every recovered
         # segment must pass the same claim reference, premise and numeric checks.
-        for item in plan.deliverables:
+        for item in ([] if answer_audit_complete is not None else plan.deliverables):
             candidates = covered_by_review.get(item.deliverable_id, [])
             if any(claim.claim_id in used_claim_ids for claim in candidates):
                 continue
@@ -696,7 +712,7 @@ class HonestyGate:
             d.deliverable_id for d in plan.deliverables
             if d.kind in {"conditional", "recommendation"}
         }
-        for item in plan.deliverables:
+        for item in ([] if answer_audit_complete is not None else plan.deliverables):
             if (
                 item.requirement_ref in shown_requirements
                 or item.kind in {"conditional", "recommendation"}
@@ -809,7 +825,7 @@ class HonestyGate:
         # Surface unresolved / stale notices and withhold rejected claim statements cleanly.
         for claim in unresolved_claims:
             unresolved_items.append(
-                f"Unresolved ({claim.claim_id} v{claim.version}): {claim.statement}"
+                f"Unresolved ({claim.claim_id} v{claim.version}) withheld from verified output."
             )
         for claim in stale_claims:
             unresolved_items.append(
@@ -819,6 +835,16 @@ class HonestyGate:
             unresolved_items.append(
                 f"Rejected claim ({claim.claim_id} v{claim.version}) withheld from verified output."
             )
+
+        if answer_audit_block:
+            approved_accepted.clear()
+            approved_conditional.clear()
+            approved_recommendations.clear()
+            used_claim_ids.clear()
+            clean_assumptions.clear()
+            clean_missing[:] = [answer_audit_block]
+            unresolved_items[:] = [answer_audit_block]
+            gate_reasons.append(answer_audit_block)
 
         dedup_unresolved = list(dict.fromkeys(u.strip() for u in unresolved_items if u.strip()))
 
@@ -858,7 +884,14 @@ class HonestyGate:
                     ]
                     for d in items
                 }
-                outstanding = [d for d in items if not fulfilled[d.deliverable_id]]
+                outstanding = [
+                    d for d in items if not fulfilled[d.deliverable_id] or (
+                        answer_audit_complete is not None and
+                        len(fulfilled[d.deliverable_id]) != len(
+                            covered_by_review.get(d.deliverable_id, [])
+                        )
+                    )
+                ]
                 linked = [
                     c for c in latest_claims
                     if any(d.deliverable_id in c.requirement_refs for d in items)
@@ -1002,8 +1035,11 @@ class HonestyGate:
         requirement_coverage: float | None = round(req_score / len(reqs), 4) if reqs else None
 
         answer_complete = (
-            all(item.status == "answered" for item in req_items) if plan.deliverables else None
+            (all(item.status == "answered" for item in req_items)
+             and answer_audit_complete is not False) if plan.deliverables else None
         )
+        if answer_audit_complete is False and not answer_audit_block:
+            dedup_unresolved.append("The final independent audit found outstanding work.")
         if plan.deliverables:
             for item in req_items:
                 if item.status != "answered":
@@ -1055,6 +1091,17 @@ class HonestyGate:
                             text_out = text.strip()
                             if not text_out.endswith((".", "!", "?")):
                                 text_out += "."
+                            if answer_audit_complete is not None:
+                                source_refs = list(dict.fromkeys(
+                                    (parent.source_ref if parent else e.source_ref)
+                                    for eid in member.evidence_ids
+                                    if (e := evidence_by_id.get(eid)) and e.verified_in_input
+                                    for parent in [evidence_by_id.get(
+                                        (e.source_location or "").removeprefix("excerpt:")
+                                    )]
+                                ))
+                                if source_refs:
+                                    text_out += f" [{', '.join(source_refs)}]"
                             clean_points.append(text_out)
             if len(clean_points) == 1:
                 sections.append(clean_points[0])
@@ -1158,6 +1205,8 @@ class HonestyGate:
         if gaps:
             user_answer.append("I couldn’t fully verify the following:\n"
                                + "\n".join(f"- {text}" for text in gaps))
+        if answer_audit_complete is False and not gaps and not answer_audit_block:
+            user_answer.append("An independent check found that this answer is incomplete.")
         if incomplete_tasks or is_partial_run:
             user_answer.append("I couldn’t finish every check in this run.")
         if (laundering_detected or rejected_segments or rejected_claim_refs) and not gaps:

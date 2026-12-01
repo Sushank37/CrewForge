@@ -332,6 +332,7 @@ class DAGScheduler:
                             replacement_for is None
                             and isinstance(exc, ProviderResponseError)
                             and exc.code in {"truncated_response", "incomplete_response"}
+                            and not exc.response_metadata.get("output_expansion_attempted")
                             and not truncation_recovery_used
                             and (
                                 run_deadline_monotonic is None

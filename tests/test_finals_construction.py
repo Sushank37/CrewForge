@@ -159,9 +159,13 @@ def test_reading_attaches_exact_selected_passages_and_rejects_invalid_indices():
          "deliverable_refs": ["deliv_1"]},
     ]})
     output = reading.proposals(passages, {"deliv_1"})
-    assert len(output.claims) == len(output.evidence_proposals) == 1
-    assert output.claims[0].evidence_indices == [0]
-    assert output.claims[0].requirement_refs == ["deliv_1"]
+    assert len(output.claims) == 2
+    assert len(output.evidence_proposals) == 1
+    source, conclusion = output.claims
+    assert source.statement == second.excerpt
+    assert conclusion.evidence_indices == [0]
+    assert conclusion.requirement_refs == ["deliv_1"]
+    assert conclusion.premise_claim_ids == ["clm_1"]
     assert output.evidence_proposals[0].source_ref == "evd_new"
     assert output.evidence_proposals[0].excerpt == second.excerpt
     assert output.missing_information
@@ -211,20 +215,22 @@ async def test_document_finding_requires_independent_source_review(
             return {"findings": [{"answer": statement, "passage_numbers": [index],
                                   "deliverable_refs": ["deliv_1"]}]}
         if model is ReviewerBatchOutput:
-            # The opposite passage exists verbatim too. Its contents decide the verdict.
+            # Approve the exact excerpt as a premise and assess the conclusion separately.
             import re
-            reviewed = re.search(r"Claim (clm_\w+) \(version=(\d+)", prompt)
-            assert reviewed and statement in prompt
+            targets = re.findall(r"Claim (clm_\w+) \(version=(\d+)", prompt)
+            assert len(targets) == 2 and statement in prompt
             supported = bool(re.search(r"verified=True, reliability=\w+\]: Spare paper", prompt))
             assert supported is select_correct_passage
             reason = ("The cabinet record identifies the eastern cabinet."
                       if supported else "The cited passage describes the western ink.")
             checked.append(reason)
-            return {"verdicts": [{"claim_id": reviewed[1], "claim_version": int(reviewed[2]),
-                                  "decision": "approve" if supported else "reject",
-                                  "rationale": reason,
-                                  "covered_deliverable_refs": ["deliv_1"]
-                                  if supported else []}]}
+            return {"verdicts": [
+                {"claim_id": targets[0][0], "claim_version": int(targets[0][1]),
+                 "decision": "approve", "rationale": "Authentic record excerpt."},
+                {"claim_id": targets[1][0], "claim_version": int(targets[1][1]),
+                 "decision": "approve" if supported else "reject", "rationale": reason,
+                 "covered_deliverable_refs": ["deliv_1"] if supported else []},
+            ]}
         if model is SpecialistOutput:
             return {"findings": "No additional evidence.", "claims": []}
         assert model in {ReconciliationOutput, CompletenessReviewOutput, SynthesisOutput}
@@ -599,8 +605,8 @@ async def test_document_reconciliation_recovers_only_open_deliverables(tmp_path,
     from crewforge.core.planner import DocumentPlan
     from crewforge.core.retrieval import ReferenceDocument
     from crewforge.core.reviewer import DocumentReview
+    from crewforge.core.synthesis import DocumentAnswerAudit
     from crewforge.core.worker import DocumentReading
-    from crewforge.schemas import CompletenessReviewOutput, SynthesisOutput
     from crewforge.storage.database import Database
     from tests.fake_provider import FakeProvider
 
@@ -619,7 +625,7 @@ async def test_document_reconciliation_recovers_only_open_deliverables(tmp_path,
             return {"deliverables": ["Decide on west parcel", "Decide on east parcel"]}
         if model is DocumentReading:
             ctx = json.loads(prompt)
-            is_repair = "earlier_candidates" in ctx
+            is_repair = "missing_parts" in ctx
             assert ("deliv_1" in ctx["deliverables"]) is not is_repair
             index = 3 if is_repair else 2
             return {"findings": [{
@@ -630,13 +636,23 @@ async def test_document_reconciliation_recovers_only_open_deliverables(tmp_path,
             review_round += 1
             ctx = json.loads(prompt)
             expected = left if review_round == 1 else right
-            assert ctx["claims"][0]["finding"] == expected
             assert len(ctx["records"]) == 2
-            approved = review_round == 1 or accept_recovery
-            return {"checks": [{"claim": 1, "supported": approved,
-                                "covers": [f"deliv_{review_round}"]}]}
-        assert model in {SynthesisOutput, CompletenessReviewOutput}
-        return {}
+            checks = []
+            for claim in ctx["claims"]:
+                is_conclusion = bool(claim["deliverables"])
+                if is_conclusion:
+                    assert claim["finding"] == expected
+                    assert len(claim["premises"]) == 2
+                approved = not is_conclusion or review_round == 1 or accept_recovery
+                checks.append({"claim": claim["claim"], "supported": approved,
+                               "covers": claim["deliverables"] if approved else []})
+            return {"checks": checks}
+        assert model is DocumentAnswerAudit
+        answer = json.loads(prompt)["answer"]
+        assert [c["text"] for c in answer] == ([left, right] if accept_recovery else [left])
+        return {"safe": True, "complete": accept_recovery,
+                "covered_deliverable_ids": ["deliv_1", "deliv_2"] if accept_recovery
+                else ["deliv_1"], "reason": "Checked against both records."}
 
     try:
         runner = NetworkRunner(provider=FakeProvider(handler=handler), database=db,
@@ -656,7 +672,7 @@ async def test_document_reconciliation_recovers_only_open_deliverables(tmp_path,
         assert (right in answer.answer) is accept_recovery
         trace = await db.get_run_trace(answer.run_id)
         assert len(trace.plan.agents) == 1
-        assert sum(e.payload.get("operation") == "document_recovery"
+        assert sum(e.payload.get("operation") == "document_atom_repair"
                    for e in trace.events if e.event_type == "model_call_completed") == 1
     finally:
         await db.close()

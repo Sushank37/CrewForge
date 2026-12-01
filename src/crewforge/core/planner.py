@@ -328,7 +328,8 @@ class LeadPlanner:
             schema = DocumentPlan
             system_prompt = (
                 "List the distinct answers explicitly requested by the user, as short questions "
-                "or deliverable descriptions. Group a decision with its rationale. Include "
+                "or deliverable descriptions. Split compound requests into separately checkable "
+                "decisions, prerequisites, and explanations. Include "
                 "evidence attribution in the same deliverable as each conclusion. Do not list "
                 "document-by-document reading steps, policies, source names, or proposed answers. "
                 "Do not create a separate citation deliverable; citations accompany each finding."

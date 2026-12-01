@@ -59,9 +59,9 @@ def _scripted_handler(prompt: str, response_model: Any) -> Any:
     if schema_name in {"WorkerOutput", "SpecialistOutput", "ReconciliationOutput"}:
         return {
             "findings": "Verified budget ceiling is 420 USD from doc_1.",
-            "evidence": [
+            "evidence_proposals": [
                 {
-                    "source_type": "external_retrieved",
+                    "source_type": "user_prompt",
                     "source_ref": "doc_1",
                     "excerpt": "The budget ceiling is 420 USD.",
                 }
@@ -69,7 +69,7 @@ def _scripted_handler(prompt: str, response_model: Any) -> Any:
             "claims": [
                 {
                     "statement": "The documented budget ceiling is 420 USD.",
-                    "category": "external_factual_assertion",
+                    "category": "given_fact",
                     "evidence_indices": [0],
                     "requirement_refs": ["req_1"],
                 }

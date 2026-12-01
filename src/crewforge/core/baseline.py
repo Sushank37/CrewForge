@@ -297,6 +297,7 @@ class BaselineRunner:
             truncation_recovered = False
             try:
                 response = await self._executor.execute_structured(
+                    expand_truncated_output=False,
                     run_id=resolved_run_id,
                     actor="baseline",
                     operation="baseline",
@@ -327,6 +328,7 @@ class BaselineRunner:
                     "only essential computations, no repetition)."
                 )
                 response = await self._executor.execute_structured(
+                    expand_truncated_output=False,
                     run_id=resolved_run_id,
                     actor="baseline",
                     operation="baseline",
@@ -371,6 +373,7 @@ class BaselineRunner:
                         "(set needs_tool_followup=false)."
                     )
                     followup_res = await self._executor.execute_structured(
+                        expand_truncated_output=False,
                         run_id=resolved_run_id,
                         actor="baseline",
                         operation="baseline",
@@ -440,6 +443,7 @@ class BaselineRunner:
                         "Provide your refined answer in `refined_answer`."
                     )
                     critique_res = await self._executor.execute_structured(
+                        expand_truncated_output=False,
                         run_id=resolved_run_id,
                         actor="baseline",
                         operation="baseline",
@@ -543,6 +547,7 @@ class BaselineRunner:
                             "(set needs_tool_followup=false)."
                         )
                         inc_res = await self._executor.execute_structured(
+                            expand_truncated_output=False,
                             run_id=resolved_run_id,
                             actor="baseline",
                             operation="baseline",

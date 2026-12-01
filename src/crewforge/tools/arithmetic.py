@@ -329,7 +329,9 @@ def build_provenance_catalog(
     for tid, record in scoped_tools.items():
         owner = owners.get(tid)
         latest = latest_by_id.get(owner.claim_id) if owner is not None else None
-        if latest is None:
+        if is_illustrative(record):
+            issue = "Illustrative results cannot be reused as operand sources."
+        elif latest is None:
             issue = f"Calculation '{tid}' is not attached to a persisted claim."
         elif (
             not latest.is_material or tid not in latest.tool_execution_ids or latest.status in {
@@ -417,6 +419,21 @@ def build_provenance_catalog(
     return catalog
 
 
+def is_illustrative(record: ToolExecutionRecord) -> bool:
+    """A chosen example operand makes the entire calculation illustration-only."""
+    return "illustrative" in record.input_provenance_refs.values()
+
+
+def example_matches_statement(record: ToolExecutionRecord, statement: str) -> bool:
+    """Validate numeric text in a labelled example against its own computed record."""
+    if not statement.startswith("Example:") or record.computed_result is None:
+        return False
+    result = extract_numbers_from_text(str(record.proposed_result or record.computed_result))
+    operands = extract_numbers_from_text(" ".join(record.variables.values()))
+    stated = extract_numbers_from_text(statement)
+    return bool(result and result <= stated and stated <= operands | result)
+
+
 def make_tool_target(
     record: ToolExecutionRecord, *, rejection_reason: str | None = None,
 ) -> ProvenanceTarget:
@@ -486,6 +503,8 @@ def arithmetic_lineage_issue(
                 if (
                     premise is None or premise.version != premise_ref.claim_version
                     or premise.category == ClaimCategory.ASSUMPTION
+                    or any(pt in tools and is_illustrative(tools[pt])
+                           for pt in premise.tool_execution_ids)
                     or premise.status in {
                         ClaimStatus.REJECTED, ClaimStatus.STALE, ClaimStatus.UNRESOLVED,
                     }
@@ -525,7 +544,7 @@ def arithmetic_lineage_issue(
             if source_id:
                 source = tools.get(source_id)
                 if (
-                    source_id not in owners or source is None
+                    source_id not in owners or source is None or is_illustrative(source)
                     or not make_tool_target(source).is_trusted
                 ):
                     return f"Operand calculation '{source_id}' is unavailable or invalid."
@@ -1645,6 +1664,13 @@ class DeterministicArithmeticTool:
             extra: dict[str, Any] = {}
             if not ref:
                 kind, code, note = "missing", "missing_reference", "Supply a provenance reference."
+            elif ref == "illustrative":
+                kind = "illustrative"
+                code, note = (
+                    ("matched", "Chosen input for a worked example only.")
+                    if not quote
+                    else ("unexpected_quote", "Illustrative inputs have no source quote.")
+                )
             elif ref.startswith("const:"):
                 kind = "constant"
                 resolved_id = ref.partition(":")[2].strip().lower()
@@ -1759,6 +1785,14 @@ class DeterministicArithmeticTool:
             runtime_catalog = catalog if catalog is not None else build_provenance_catalog(
                 original_prompt="\n".join(grounded_texts or []),
             )
+            if any(ref == "illustrative" for ref in request.input_provenance_refs.values()):
+                names = {node.id for node in ast.walk(tree) if isinstance(node, ast.Name)}
+                unused = {name for name, ref in request.input_provenance_refs.items()
+                          if ref == "illustrative" and name not in names}
+                if unused:
+                    raise MalformedExpressionError("Every illustrative input must be used.")
+                if proposed_str is None:
+                    raise MalformedExpressionError("An illustrative result must be specified.")
             computed = evaluate_decimal_expression(request.expression, request.variables)
             computed_str = format_decimal(computed)
 

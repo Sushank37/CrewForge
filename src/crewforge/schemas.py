@@ -563,7 +563,7 @@ class ProposedClaim(BaseModel):
     """Compact atomic claim assertion emitted by a specialist."""
 
     claim_ref: SkipJsonSchema[str | None] = Field(default=None, max_length=32)
-    statement: str = Field(min_length=1, max_length=360)
+    statement: str = Field(min_length=1, max_length=720)
     category: ClaimCategory = ClaimCategory.INFERENCE
     evidence_indices: list[int] = Field(default_factory=list)
     premise_claim_ids: list[str] = Field(default_factory=list)
@@ -632,7 +632,7 @@ class TargetedClaimRevision(BaseModel):
 
     target_claim_id: str = Field(min_length=1)
     expected_version: int = Field(ge=1)
-    new_statement: str = Field(min_length=1, max_length=360)
+    new_statement: str = Field(min_length=1, max_length=720)
     category: ClaimCategory | None = None
     evidence_indices: list[int] = Field(default_factory=list)
     premise_claim_ids: list[str] = Field(default_factory=list)
