@@ -386,8 +386,16 @@ def test_standalone_allocation_rejects_unparsed_constraints_and_scenarios():
 
 
 @pytest.mark.parametrize("baseline", [False, True])
-async def test_multivariable_objective_compiles_source_number_references(tmp_path, baseline):
-    from crewforge.tools.indexed_objective import IndexedObjective, index_objective_operands
+@pytest.mark.parametrize("accepted", [True, False])
+async def test_multivariable_objective_compiles_source_number_references(
+    tmp_path, baseline, accepted,
+):
+    from crewforge.core.collaborative import IndexedModelAudit
+    from crewforge.tools.indexed_objective import (
+        IndexedConstraints,
+        IndexedObjective,
+        index_objective_operands,
+    )
 
     request = (
         "Minimize integer loading cost. A light bin costs 4 credits. "
@@ -402,11 +410,16 @@ async def test_multivariable_objective_compiles_source_number_references(tmp_pat
                 "requirements": ["Optimal cost and bin counts"],
                 "domains": [{"name": symbol, "lower": 0, "upper": 5} for symbol in ("a", "b")],
             }
-        if schema is ConstraintFragment:
-            return {"grounded_constraints": [
-                {"expression": clause, "evidence": {"source": "user_prompt", "exact_text": quote}}
-                for clause, quote in (("a+b>=5", "at least 5 bins"),
-                                      ("b>=1", "at least 1 heavy bin"))
+        if schema is IndexedConstraints:
+            numbers = json.loads(prompt)["source_numbers"]
+            minimum = next(n["id"] for n in numbers if n["value"] == "5"
+                           and "at least 5 bins" in n["context"])
+            heavy = next(n["id"] for n in numbers if n["value"] == "1"
+                         and "at least 1 heavy bin" in n["context"])
+            return {"constraints": [
+                {"terms": [{"variable": "a"}, {"variable": "b"}],
+                 "relation": "at_least", "bound_id": minimum},
+                {"terms": [{"variable": "b"}], "relation": "at_least", "bound_id": heavy},
             ]}
         if schema is IndexedObjective:
             data = json.loads(prompt)
@@ -416,23 +429,22 @@ async def test_multivariable_objective_compiles_source_number_references(tmp_pat
                 terms.append({"variable": variable, "coefficient_id": selected})
             observed.extend(terms)
             return {"direction": "min", "terms": terms}
-        assert schema is ThresholdAudit
+        assert schema is IndexedModelAudit
         data = json.loads(prompt)
         assert "a=4, b=1" in data["result"] and "optimum 25" in data["result"]
         assert [(x["variable"], x["value"]) for x in data["objective_sources"]] == [
             ("a", "4"), ("b", "9"),
         ]
-        return {"verdict": "accept", "answered": [0], "sources": [
-            {"source": "user_prompt", "exact_text": "A light bin costs 4 credits."},
-        ]}
+        return {"verdict": "accept" if accepted else "reject", "answered": [0]}
 
     result, trace, _ = await drive(tmp_path, handler, prompt=request, baseline=baseline,
                                v7=True, compact=True)
     route, = [e.payload for e in trace.events if e.event_type == "construction_route_selected"]
     assert route == {"proposed": "scenario_or_sweep", "selected": "single_optimum",
                      "scenario_evidence": None}
-    assert observed and result.verification.answer_complete
-    assert "a=4, b=1" in result.answer and "optimum 25" in result.answer
+    assert observed and result.verification.answer_complete is accepted
+    assert ("a=4, b=1" in result.answer) is accepted
+    assert ("optimum 25" in result.answer) is accepted
     entries = index_objective_operands({"user_prompt": request})
     for terms in (
         [{"variable": "a", "coefficient_id": len(entries) + 1}],
@@ -520,3 +532,60 @@ def test_bound_activities_split_joint_source_quantities():
     source = "Resources are 20 litres of machine oil and 18 litres of coolant."
     columns = bound_activity_columns(program, [source, source])
     assert list(columns) == ["litres of machine oil", "litres of coolant"]
+
+
+def test_indexed_constraints_resolve_cross_sentence_operands_and_reject_invalid_ids():
+    from crewforge.tools.indexed_objective import IndexedConstraints, index_objective_operands
+
+    sources = {"doc_1": "A packet contains 2 inserts.", "doc_2": "A kit contains 3 inserts.",
+               "user_prompt": "Supply at least 11 inserts."}
+    operands = index_objective_operands(sources)
+    payload = {"constraints": [
+        {"terms": [{"variable": "p", "coefficient_id": 1},
+                   {"variable": "k", "coefficient_id": 2}],
+         "relation": "at_least", "bound_id": 3},
+        {"terms": [{"variable": "k"}], "relation": "at_least", "right_variable": "p"},
+    ]}
+    draft = IndexedConstraints.model_validate(payload)
+    first, second = draft.materialize({"p", "k"}, operands)
+    assert first[0] == "(2)*p+(3)*k>=(11)" and second[0] == "1*k>=p"
+    assert [b["source"] for b in first[1]] == ["doc_1", "doc_2", "user_prompt"]
+    for binding in first[1]:
+        start, end = binding["offset"]
+        assert sources[binding["source"]][start:end] == binding["value"]
+    for change in ({"bound_id": 4}, {"right_variable": "p"}, {"terms": [
+        {"variable": "fabricated", "coefficient_id": 1},
+    ]}):
+        invalid = IndexedConstraints.model_validate({
+            "constraints": [payload["constraints"][0] | change],
+        })
+        with pytest.raises(ValueError):
+            invalid.materialize({"p", "k"}, operands)
+
+
+def test_explicit_affine_source_facts_build_joint_bounds_and_decline_ambiguity():
+    from crewforge.tools.indexed_bounds import explicit_affine_bounds
+    from crewforge.tools.indexed_objective import index_objective_operands
+
+    text = (
+        "Let x be the number of wraps. "
+        "A x shipment contains 5 parcels, needs 2 hours. "
+        "A y shipment contains 7 parcels, needs 4 hours. "
+        "Send at least 19 parcels. No more than 10 hours are available. "
+        "y must be at least x."
+    )
+    variables = {"x", "y"}
+    sources = {"user_prompt": text}
+    operands = index_objective_operands(sources)
+    draft = explicit_affine_bounds(sources, variables, operands)
+    assert draft is not None
+    assert [expression for expression, _ in draft.materialize(variables, operands)] == [
+        "(5)*x+(7)*y>=(19)", "(2)*x+(4)*y<=(10)", "1*y>=x",
+    ]
+    for changed in (
+        text + " The number of parcels must be odd.",
+        text.replace("contains 7 parcels", "contains 7 cartons"),
+        text + " A x shipment contains 8 parcels.",
+    ):
+        variant = {"user_prompt": changed}
+        assert explicit_affine_bounds(variant, variables, index_objective_operands(variant)) is None

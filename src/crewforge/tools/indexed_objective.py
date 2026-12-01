@@ -97,8 +97,8 @@ def bound_activity_columns(program: DiscreteProgram, excerpts: list[str]) -> dic
         for match in _NUMBER.finditer(excerpt):
             if Fraction(match[0]) != Fraction(bound.value):
                 continue
-            tail = excerpt[match.end():].split(".", 1)[0].strip()
-            tail = re.split(r"\s+and\s+(?=[0-9])", tail, maxsplit=1)[0]
+            tail = re.split(r"[.,;!?]|\s+and\s+(?=[0-9])", excerpt[match.end():], maxsplit=1)[0]
+            tail = re.sub(r"\s+(?:is|are) available$", "", tail.strip(), flags=re.I)
             if re.fullmatch(r"[A-Za-z]+(?: [A-Za-z]+){0,4}", tail) and len(tail) <= 48:
                 labels.add(tail.lower())
         if len(labels) == 1:
@@ -107,3 +107,52 @@ def bound_activity_columns(program: DiscreteProgram, excerpts: list[str]) -> dic
                 ambiguous.add(label)
             columns[label] = activity
     return {name: node for name, node in list(columns.items())[:8] if name not in ambiguous}
+
+
+class ConstraintTerm(_Contract):
+    variable: Name
+    coefficient_id: int | None = Field(default=None, ge=1, le=80)
+
+
+class IndexedConstraint(_Contract):
+    """Exact comparison with separate source IDs for bound and per-variable rates."""
+
+    terms: list[ConstraintTerm] = Field(min_length=1, max_length=16)
+    relation: Literal["at_most", "at_least", "equal"]
+    bound_id: int | None = Field(default=None, ge=1, le=80)
+    right_variable: Name | None = None
+
+    def materialize(
+        self, variables: set[str], operands: tuple[NumericOccurrence, ...],
+    ) -> tuple[str, list[dict]]:
+        if (self.bound_id is None) == (self.right_variable is None):
+            raise ValueError("Specify exactly one numeric bound ID or right-side variable.")
+        if self.right_variable is not None and self.right_variable not in variables:
+            raise ValueError(f"Unknown comparison variable: {self.right_variable}.")
+        bindings = []
+
+        def value(index: int, role: str) -> str:
+            if not 1 <= index <= len(operands):
+                raise ValueError(f"Constraint source number {index} does not exist.")
+            occurrence = operands[index - 1]
+            bindings.append(occurrence.prompt_record(index) | {"role": role})
+            return f"({Fraction(occurrence.text)})"
+
+        seen = set()
+        terms = []
+        for term in self.terms:
+            if term.variable not in variables or term.variable in seen:
+                raise ValueError(f"Constraint variable is unknown or repeated: {term.variable}.")
+            seen.add(term.variable)
+            coefficient = value(term.coefficient_id, term.variable) if term.coefficient_id else "1"
+            terms.append(f"{coefficient}*{term.variable}")
+        rhs = value(self.bound_id, "bound") if self.bound_id else self.right_variable
+        relation = {"at_most": "<=", "at_least": ">=", "equal": "="}[self.relation]
+        return f"{'+'.join(terms)}{relation}{rhs}", bindings
+
+
+class IndexedConstraints(_Contract):
+    constraints: list[IndexedConstraint] = Field(max_length=32)
+
+    def materialize(self, variables, operands):
+        return [row.materialize(variables, operands) for row in self.constraints]
