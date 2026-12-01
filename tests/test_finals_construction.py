@@ -398,6 +398,7 @@ async def test_multivariable_objective_compiles_source_number_references(tmp_pat
     def handler(prompt, schema):
         if schema is ConstructionPlan:
             return simple_plan() | {
+                "formulation": "scenario_or_sweep",
                 "requirements": ["Optimal cost and bin counts"],
                 "domains": [{"name": symbol, "lower": 0, "upper": 5} for symbol in ("a", "b")],
             }
@@ -425,8 +426,11 @@ async def test_multivariable_objective_compiles_source_number_references(tmp_pat
             {"source": "user_prompt", "exact_text": "A light bin costs 4 credits."},
         ]}
 
-    result, _, _ = await drive(tmp_path, handler, prompt=request, baseline=baseline,
+    result, trace, _ = await drive(tmp_path, handler, prompt=request, baseline=baseline,
                                v7=True, compact=True)
+    route, = [e.payload for e in trace.events if e.event_type == "construction_route_selected"]
+    assert route == {"proposed": "scenario_or_sweep", "selected": "single_optimum",
+                     "scenario_evidence": None}
     assert observed and result.verification.answer_complete
     assert "a=4, b=1" in result.answer and "optimum 25" in result.answer
     entries = index_objective_operands({"user_prompt": request})
@@ -462,3 +466,57 @@ def test_source_index_retains_exact_offsets_and_bound_activity_reports_only_clea
     model = DiscreteProgram.model_validate(program.model_dump() | {"report_columns": columns})
     cert = enumerate_discrete(model)
     assert "handling hours: 13" in render_certificates([cert], [model])
+
+
+@pytest.mark.parametrize("source", [
+    "Find a feasible assignment in each scenario, then reconcile them.",
+    "Run a sensitivity analysis varying staffing costs.",
+    "Evaluate every integer penalty value from 0 through 40.",
+    "Find the same schedule that works under both operating conditions.",
+])
+def test_scenario_routing_evidence_is_an_exact_source_excerpt(source):
+    from crewforge.core.collaborative import scenario_source_evidence
+
+    evidence = scenario_source_evidence({"doc_7": source})
+    assert evidence.source == "doc_7" and evidence.exact_text in source
+
+
+@pytest.mark.parametrize("prompt", [
+    "Pick values between 2 and 7. Maximize revenue with two constraints.",
+    "Test different limits on the two decision quantities and choose one profit maximizing plan.",
+    "Use a common workforce within one operating scenario.",
+    "Report each resource used and all feasible integer assignments.",
+    "Share the same cost across both products.",
+    "Do not run a sensitivity analysis. Solve one allocation.",
+])
+def test_scenario_routing_does_not_confuse_decision_bounds_or_outputs_for_cases(prompt):
+    from crewforge.core.collaborative import scenario_source_evidence
+
+    assert scenario_source_evidence({"user_prompt": prompt}) is None
+
+
+def test_parallel_quantity_quote_resolves_only_one_matching_source_sentence():
+    from crewforge.core.collaborative import canonical_parallel_quantity
+    from crewforge.core.competitive import Quotation
+
+    first = "The first shift holds 12 steel plates and 9 copper plates."
+    quote = Quotation(source="record", exact_text="The first shift holds 9 copper plates")
+    assert canonical_parallel_quantity(quote, {"record": first}).exact_text == first
+    wrong = first.replace("first", "second")
+    assert canonical_parallel_quantity(quote, {"record": wrong}) == quote
+    assert canonical_parallel_quantity(quote, {"other": first}) == quote
+    ambiguous = first + " " + first.replace("12", "15")
+    assert canonical_parallel_quantity(quote, {"record": ambiguous}) == quote
+    assert canonical_parallel_quantity(quote, {"record": first.replace("9", "19")}) == quote
+
+
+def test_bound_activities_split_joint_source_quantities():
+    from crewforge.tools.indexed_objective import bound_activity_columns
+
+    domains = [Domain(name="x", lower=0, upper=5), Domain(name="y", lower=0, upper=5)]
+    program = Compiler(domains, {}, []).program(
+        domains, ["3*x+y<=20", "x+2*y<=18"], "x+y", "max",
+    )
+    source = "Resources are 20 litres of machine oil and 18 litres of coolant."
+    columns = bound_activity_columns(program, [source, source])
+    assert list(columns) == ["litres of machine oil", "litres of coolant"]

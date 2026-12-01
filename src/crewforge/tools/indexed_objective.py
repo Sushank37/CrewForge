@@ -98,7 +98,8 @@ def bound_activity_columns(program: DiscreteProgram, excerpts: list[str]) -> dic
             if Fraction(match[0]) != Fraction(bound.value):
                 continue
             tail = excerpt[match.end():].split(".", 1)[0].strip()
-            if re.fullmatch(r"[A-Za-z]+(?: [A-Za-z]+){0,2}", tail) and len(tail) <= 48:
+            tail = re.split(r"\s+and\s+(?=[0-9])", tail, maxsplit=1)[0]
+            if re.fullmatch(r"[A-Za-z]+(?: [A-Za-z]+){0,4}", tail) and len(tail) <= 48:
                 labels.add(tail.lower())
         if len(labels) == 1:
             label = labels.pop()

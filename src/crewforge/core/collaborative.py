@@ -85,6 +85,37 @@ class Foundation(_Contract):
     combine_formulation: bool = False
 
 
+_MULTI_CASE_REQUEST = re.compile(
+    r"\b(?:"
+    r"(?:both|each|all|two|three|multiple|alternative|distinct|separate|different|across) "
+    r"(?:[a-z]+ ){0,2}(?:scenarios|scenario|cases|case|conditions|settings)"
+    r"|(?:scenario|case)[ -]specific"
+    r"|(?:sensitivity|parametric) (?:analysis|study|range|table)"
+    r"|(?:parameter|rate|price|rebate|discount|capacity) sweep"
+    r"|(?:sweep|vary) [^.!?;]{1,90} (?:from|across|through) "
+    r"|(?:every|all|each) (?:integer |discrete )?[^.!?;]{1,60} "
+    r"(?:setting|value|level)s? (?:from|between|in) "
+    r"|(?:same|shared|common|robust) [^.!?;]{1,75} "
+    r"(?:across|under|in|for) (?:both|all|each|every|multiple) "
+    r"(?:[a-z]+ ){0,2}(?:scenarios|cases|conditions|settings)\b"
+    r")\b", re.I,
+)
+
+
+def scenario_source_evidence(sources: dict[str, str]) -> Quotation | None:
+    """A portfolio route needs explicit text about varying cases or parameter values."""
+    for key, text in sources.items():
+        for line in re.finditer(r"[^.!?;\n]+", text):
+            span = line[0].strip()
+            match = _MULTI_CASE_REQUEST.search(span)
+            if match and not re.search(r"\b(?:do not|don't|no need to|ignore)\b",
+                                       span[:match.start()], re.I):
+                # Retain neighboring words so the trace shows the decision in context.
+                excerpt = span[max(0, match.start() - 80):min(len(span), match.end() + 120)]
+                return Quotation(source=key, exact_text=excerpt)
+    return None
+
+
 class ConstructionPlan(_Contract):
     formulation: Literal["single_optimum", "scenario_or_sweep"]
     requirements: list[Requirement] = Field(min_length=1, max_length=16)
@@ -129,6 +160,35 @@ class ConstraintFragment(_Contract):
             formulas=[], constraints=[c.expression for c in self.grounded_constraints],
             keys=[], sums=[], bounds=[], project_suffix=0,
         )
+
+
+def canonical_parallel_quantity(quote: Quotation, sources: dict[str, str]) -> Quotation:
+    """Restore omitted list text only when the original subject and quantity agree."""
+    source = sources.get(quote.source, "")
+    if not source or quote.exact_text in source:
+        return quote
+    parts = re.fullmatch(
+        r"(?P<subject>[A-Za-z]+(?: [A-Za-z]+){1,7}) "
+        r"(?P<quantity>[0-9]+(?:[./][0-9]+)? [A-Za-z]+(?: [A-Za-z]+){0,5})[.]?",
+        quote.exact_text.strip(),
+    )
+    if not parts:
+        return quote
+    prefix = parts["subject"] + " "
+    quantity = parts["quantity"]
+    matches = []
+    # The existing subject must belong to this very sentence. Keep the full
+    # contiguous excerpt so the reviewer sees the conjunction and the scope.
+    for sentence in re.findall(r"[^.!?;\n]+[.]?", source):
+        sentence = sentence.strip()
+        if not sentence.startswith(prefix) or len(sentence) > 500:
+            continue
+        preceding, separator, remainder = sentence.partition(" and " + quantity)
+        if separator and remainder in {"", "."} and re.search(r"\d", preceding[len(prefix):]):
+            matches.append(sentence)
+    if len(matches) != 1:
+        return quote
+    return quote.model_copy(update={"exact_text": matches[0]})
 
 
 _LINEAR_REQUIREMENT = re.compile(
@@ -607,6 +667,21 @@ class ArtifactWorker:
 
     async def _validate_piece(self, agent, kind, value, context, deadline, task, deps, plan):
         for attempt in range(2):
+            if isinstance(value, ConstraintFragment):
+                rows = [
+                    row.model_copy(update={"evidence": canonical_parallel_quantity(
+                        row.evidence, self.sources,
+                    )})
+                    for row in value.grounded_constraints
+                ]
+                if rows != value.grounded_constraints:
+                    revised = value.model_copy(update={"grounded_constraints": rows})
+                    await self.solver._event(
+                        plan.run_id, agent.agent_id, "constraint_source_resolved", {
+                            "original": value.model_dump(), "resolved": revised.model_dump(),
+                        },
+                    )
+                    value = revised
             try:
                 self._check_piece(kind, value)
             except ValueError as exc:
@@ -1007,7 +1082,15 @@ class CollaborativeSolver(CompetitiveSolver):
                 ),
             )
             simple = routing.parsed
-            if simple.formulation == "single_optimum":
+            support = (scenario_source_evidence(sources)
+                       if simple.formulation == "scenario_or_sweep" else None)
+            await self._event(run_id, "lead" if independent else "baseline",
+                              "construction_route_selected", {
+                                  "proposed": simple.formulation,
+                                  "selected": "scenario_or_sweep" if support else "single_optimum",
+                                  "scenario_evidence": support.model_dump() if support else None,
+                              })
+            if support is None:
                 frame = Foundation(**simple.model_dump(exclude={"formulation"}), parameters=[],
                                    scenarios=[], query_role=None)
         if frame is None:
