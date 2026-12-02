@@ -1,0 +1,412 @@
+[
+  {
+    "run": "sqrt-01",
+    "statement": "Example: To estimate the square root of 10, start with 3: (3 + 10/3)/2 = 3.1667; repeat with that result: (3.1667 + 10/3.1667)/2 ≈ 3.1623.",
+    "expression": "First iteration: (first_guess + number / first_guess) / divisor, rounded to precision decimal places; second iteration: (second_guess + number / second_guess) / divisor, rounded to precision decimal places",
+    "variables": {
+      "first_guess": "3",
+      "number": "10",
+      "divisor": "2",
+      "precision": "4",
+      "second_guess": "3.1667"
+    },
+    "input_provenance_refs": {
+      "first_guess": "draft_section_0",
+      "number": "draft_section_0",
+      "divisor": "draft_section_0",
+      "precision": "draft_section_0",
+      "second_guess": "draft_section_0"
+    },
+    "proposed_result": "First iteration: 3.1667; second iteration: 3.1623"
+  },
+  {
+    "run": "sqrt-01",
+    "statement": "Check by squaring the result: 3.1623 × 3.1623 is approximately 10.",
+    "expression": "result × result",
+    "variables": {
+      "result": "3.1623"
+    },
+    "input_provenance_refs": {
+      "result": "illustrative"
+    },
+    "proposed_result": "10.00014129"
+  },
+  {
+    "run": "sqrt-02",
+    "statement": "Example: For 10, start with 3; the next guess is (3 + 10 divided by 3) divided by 2 = 3.1667, and repeating the calculation gives about 3.1623; multiplying 3.1623 by itself gives about 10.",
+    "expression": "Calculate the next guess (3 + 10 / 3) / 2, then repeat the update until the guess rounds to 4 decimal places; check the result by multiplying the rounded guess by itself.",
+    "variables": {
+      "n": "10",
+      "initial_guess": "3",
+      "divisor": "2",
+      "reported_next_guess": "3.1667",
+      "reported_repeated_guess": "3.1623",
+      "decimal_places": "4"
+    },
+    "input_provenance_refs": {
+      "n": "illustrative",
+      "initial_guess": "illustrative",
+      "divisor": "illustrative",
+      "reported_next_guess": "illustrative",
+      "reported_repeated_guess": "illustrative",
+      "decimal_places": "illustrative"
+    },
+    "proposed_result": "The next guess rounds to 3.1667; repeated updates give about 3.1623, whose square is about 10."
+  },
+  {
+    "run": "sqrt-02",
+    "statement": "For a perfect square, you can also recognize the answer directly: 49 is 7 multiplied by 7, so its square root is 7.",
+    "expression": "7 multiplied by 7 equals 49; therefore 7 is the square root of 49.",
+    "variables": {
+      "perfect_square": "49",
+      "factor": "7",
+      "root": "7"
+    },
+    "input_provenance_refs": {
+      "perfect_square": "illustrative",
+      "factor": "illustrative",
+      "root": "illustrative"
+    },
+    "proposed_result": "49"
+  },
+  {
+    "run": "sqrt-03",
+    "statement": "Example: To estimate the square root of 10 without using the square root symbol, start with x = 3 and update using x_new = (x + 10/x) / 2.",
+    "expression": "(x + n/x) / denominator",
+    "variables": {
+      "x": "3",
+      "n": "10",
+      "denominator": "2"
+    },
+    "input_provenance_refs": {
+      "x": "passage_1",
+      "n": "passage_1",
+      "denominator": "passage_1"
+    },
+    "proposed_result": "19/6"
+  },
+  {
+    "run": "sqrt-03",
+    "statement": "The first update is (3 + 10/3) / 2 = 19/6 ≈ 3.166667.",
+    "expression": "round((x + n/x) / denominator, precision)",
+    "variables": {
+      "x": "3",
+      "n": "10",
+      "denominator": "2",
+      "precision": "6"
+    },
+    "input_provenance_refs": {
+      "x": "passage_1",
+      "n": "passage_1",
+      "denominator": "passage_1",
+      "precision": "passage_1"
+    },
+    "proposed_result": "19/6 ≈ 3.166667"
+  },
+  {
+    "run": "sqrt-03",
+    "statement": "For the next update, use the unrounded estimate 19/6: (19/6 + 10 ÷ (19/6)) / 2 = (19/6 + 60/19) / 2 = 721/228 ≈ 3.162281.",
+    "expression": "round((x + n/x) / denominator, precision)",
+    "variables": {
+      "x": "19/6",
+      "n": "10",
+      "denominator": "2",
+      "precision": "6"
+    },
+    "input_provenance_refs": {
+      "x": "passage_2",
+      "n": "passage_2",
+      "denominator": "passage_2",
+      "precision": "passage_2"
+    },
+    "proposed_result": "721/228 ≈ 3.162281"
+  },
+  {
+    "run": "sqrt-03",
+    "statement": "Example: To estimate the square root of 10, start with 3 and calculate (3 + 10 ÷ 3) ÷ 2 = 3.1666667 (approximately).",
+    "expression": "(starting_estimate + number ÷ starting_estimate) ÷ divisor",
+    "variables": {
+      "starting_estimate": "3",
+      "number": "10",
+      "divisor": "2",
+      "precision_decimal_places": "7"
+    },
+    "input_provenance_refs": {
+      "starting_estimate": "illustrative",
+      "number": "illustrative",
+      "divisor": "illustrative",
+      "precision_decimal_places": "illustrative"
+    },
+    "proposed_result": "3.1666667"
+  },
+  {
+    "run": "sqrt-03",
+    "statement": "Example: Using the estimate 3.1666667, the next update is (3.1666667 + 10 ÷ 3.1666667) ÷ 2 ≈ 3.1622807.",
+    "expression": "(estimate + number ÷ estimate) ÷ divisor",
+    "variables": {
+      "estimate": "3.1666667",
+      "number": "10",
+      "divisor": "2",
+      "precision_decimal_places": "7"
+    },
+    "input_provenance_refs": {
+      "estimate": "illustrative",
+      "number": "illustrative",
+      "divisor": "illustrative",
+      "precision_decimal_places": "illustrative"
+    },
+    "proposed_result": "3.1622807"
+  },
+  {
+    "run": "sqrt-03",
+    "statement": "Example: To estimate the square root of 10 without using the square-root symbol, start with x = 3 and repeatedly update x by calculating (x + 10 ÷ x) ÷ 2.",
+    "expression": "(x + number ÷ x) ÷ divisor",
+    "variables": {
+      "x": "3",
+      "number": "10",
+      "divisor": "2",
+      "precision_decimal_places": "7"
+    },
+    "input_provenance_refs": {
+      "x": "illustrative",
+      "number": "illustrative",
+      "divisor": "illustrative",
+      "precision_decimal_places": "illustrative"
+    },
+    "proposed_result": "3.1666667"
+  },
+  {
+    "run": "sqrt-03",
+    "statement": "Example: Starting with x = 3, the first update is (3 + 10 ÷ 3) ÷ 2 = 3.1666667 (approximately).",
+    "expression": "(starting_value + number ÷ starting_value) ÷ divisor",
+    "variables": {
+      "starting_value": "3",
+      "number": "10",
+      "divisor": "2",
+      "precision_decimal_places": "7"
+    },
+    "input_provenance_refs": {
+      "starting_value": "illustrative",
+      "number": "illustrative",
+      "divisor": "illustrative",
+      "precision_decimal_places": "illustrative"
+    },
+    "proposed_result": "3.1666667"
+  },
+  {
+    "run": "sqrt-03",
+    "statement": "Example: Using the unrounded first update, 3.1666667, the next update is (3.1666667 + 10 ÷ 3.1666667) ÷ 2 ≈ 3.1622807.",
+    "expression": "(first_update + number ÷ first_update) ÷ divisor",
+    "variables": {
+      "first_update": "3.1666667",
+      "number": "10",
+      "divisor": "2",
+      "precision_decimal_places": "7"
+    },
+    "input_provenance_refs": {
+      "first_update": "illustrative",
+      "number": "illustrative",
+      "divisor": "illustrative",
+      "precision_decimal_places": "illustrative"
+    },
+    "proposed_result": "3.1622807"
+  },
+  {
+    "run": "sqrt-03",
+    "statement": "Example: To estimate the square root of 10 without using the square-root symbol, start with x = 3 and repeatedly calculate (x + 10 ÷ x) ÷ 2.",
+    "expression": "(x + number ÷ x) ÷ divisor",
+    "variables": {
+      "x": "3",
+      "number": "10",
+      "divisor": "2",
+      "precision_decimal_places": "7"
+    },
+    "input_provenance_refs": {
+      "x": "illustrative",
+      "number": "illustrative",
+      "divisor": "illustrative",
+      "precision_decimal_places": "illustrative"
+    },
+    "proposed_result": "3.1666667"
+  },
+  {
+    "run": "sqrt-03",
+    "statement": "The first update is (3 + 10 ÷ 3) ÷ 2 ≈ 3.1666667.",
+    "expression": "(starting_value + number ÷ starting_value) ÷ divisor",
+    "variables": {
+      "starting_value": "3",
+      "number": "10",
+      "divisor": "2",
+      "precision_decimal_places": "7"
+    },
+    "input_provenance_refs": {
+      "starting_value": "illustrative",
+      "number": "illustrative",
+      "divisor": "illustrative",
+      "precision_decimal_places": "illustrative"
+    },
+    "proposed_result": "3.1666667"
+  },
+  {
+    "run": "sqrt-03",
+    "statement": "The next update is (3.1666667 + 10 ÷ 3.1666667) ÷ 2 ≈ 3.1622807.",
+    "expression": "(first_update + number ÷ first_update) ÷ divisor",
+    "variables": {
+      "first_update": "3.1666667",
+      "number": "10",
+      "divisor": "2",
+      "precision_decimal_places": "7"
+    },
+    "input_provenance_refs": {
+      "first_update": "illustrative",
+      "number": "illustrative",
+      "divisor": "illustrative",
+      "precision_decimal_places": "illustrative"
+    },
+    "proposed_result": "3.1622807"
+  },
+  {
+    "run": "sqrt-04",
+    "statement": "Example: To estimate the square root of 10, start with 3; average 3 and 10 ÷ 3 to get about 3.1667; then average 3.1667 and 10 ÷ 3.1667 to get about 3.1623.",
+    "expression": "first_guess = 3; first_average = average(first_guess, number / first_guess) ≈ 3.1667; next_average = average(first_average, number / first_average) ≈ 3.1623; round displayed averages to decimal_places",
+    "variables": {
+      "number": "10",
+      "first_guess": "3",
+      "first_average": "3.1667",
+      "decimal_places": "4"
+    },
+    "input_provenance_refs": {
+      "number": "illustrative",
+      "first_guess": "illustrative",
+      "first_average": "illustrative",
+      "decimal_places": "illustrative"
+    },
+    "proposed_result": "about 3.1623"
+  },
+  {
+    "run": "sqrt-04",
+    "statement": "For example, 5 × 5 = 25, so the square root of 25 is 5.",
+    "expression": "first_factor × second_factor = product",
+    "variables": {
+      "first_factor": "5",
+      "second_factor": "5"
+    },
+    "input_provenance_refs": {
+      "first_factor": "illustrative",
+      "second_factor": "illustrative"
+    },
+    "proposed_result": "25"
+  },
+  {
+    "run": "sqrt-04",
+    "statement": "Example: To estimate the square root of 10, start with 3. Average 3 and 10 / 3 to get about 3.1667. Then average 3.1667 and 10 / 3.1667 to get about 3.1623.",
+    "expression": "x1 = round((initial_estimate + number / initial_estimate) / averaging_divisor, decimal_places); x2 = round((x1 + number / x1) / averaging_divisor, decimal_places)",
+    "variables": {
+      "number": "10",
+      "initial_estimate": "3",
+      "averaging_divisor": "2",
+      "decimal_places": "4"
+    },
+    "input_provenance_refs": {
+      "number": "illustrative",
+      "initial_estimate": "illustrative",
+      "averaging_divisor": "illustrative",
+      "decimal_places": "illustrative"
+    },
+    "proposed_result": "x1 = 3.1667; x2 = 3.1623"
+  },
+  {
+    "run": "sqrt-05",
+    "statement": "Example: For 2, start with x = 1; the next estimate is (1 + 2 ÷ 1) ÷ 2 = 1.5; repeat to get (1.5 + 2 ÷ 1.5) ÷ 2 ≈ 1.4167, then (1.4167 + 2 ÷ 1.4167) ÷ 2 ≈ 1.4142.",
+    "expression": "x1 = (starting_estimate + original_number ÷ starting_estimate) ÷ averaging_divisor; x2 = (x1 + original_number ÷ x1) ÷ averaging_divisor; x3 = (x2 + original_number ÷ x2) ÷ averaging_divisor; round x2 and x3 to decimal_places",
+    "variables": {
+      "original_number": "2",
+      "starting_estimate": "1",
+      "averaging_divisor": "2",
+      "x1": "1.5",
+      "x2": "1.4167",
+      "decimal_places": "4"
+    },
+    "input_provenance_refs": {
+      "original_number": "illustrative",
+      "starting_estimate": "illustrative",
+      "averaging_divisor": "illustrative",
+      "x1": "illustrative",
+      "x2": "illustrative",
+      "decimal_places": "illustrative"
+    },
+    "proposed_result": "1.5; 1.4167; 1.4142"
+  },
+  {
+    "run": "sqrt-05",
+    "statement": "Example: For 2, start with x = 1. The next estimate is (1 + 2 / 1) / 2 = 1.5; repeat to get (1.5 + 2 / 1.5) / 2 ≈ 1.4167, then (1.4167 + 2 / 1.4167) / 2 ≈ 1.4142.",
+    "expression": "x1 = (initial_guess + n / initial_guess) / divisor; x2 = round((x1 + n / x1) / divisor, precision_decimal_places); x3 = round((x2 + n / x2) / divisor, precision_decimal_places)",
+    "variables": {
+      "n": "2",
+      "initial_guess": "1",
+      "divisor": "2",
+      "precision_decimal_places": "4"
+    },
+    "input_provenance_refs": {
+      "n": "illustrative",
+      "initial_guess": "illustrative",
+      "divisor": "illustrative",
+      "precision_decimal_places": "illustrative"
+    },
+    "proposed_result": "x1 = 1.5; x2 ≈ 1.4167; x3 ≈ 1.4142"
+  },
+  {
+    "run": "sqrt-05",
+    "statement": "Add 2 divided by 1, then divide the sum by 2 to get 1.5.",
+    "expression": "(initial_guess + radicand / divisor) / averaging_divisor = result",
+    "variables": {
+      "initial_guess": "1",
+      "radicand": "2",
+      "divisor": "1",
+      "averaging_divisor": "2"
+    },
+    "input_provenance_refs": {
+      "initial_guess": "illustrative",
+      "radicand": "illustrative",
+      "divisor": "illustrative",
+      "averaging_divisor": "illustrative"
+    },
+    "proposed_result": "1.5"
+  },
+  {
+    "run": "sqrt-05",
+    "statement": "Repeat: add 2 divided by 1.5 to 1.5, then divide the sum by 2 to get about 1.4167.",
+    "expression": "(previous_estimate + radicand / previous_estimate) / averaging_divisor ≈ rounded_result",
+    "variables": {
+      "previous_estimate": "1.5",
+      "radicand": "2",
+      "averaging_divisor": "2",
+      "precision_decimal_places": "4"
+    },
+    "input_provenance_refs": {
+      "previous_estimate": "illustrative",
+      "radicand": "illustrative",
+      "averaging_divisor": "illustrative",
+      "precision_decimal_places": "illustrative"
+    },
+    "proposed_result": "1.4167"
+  },
+  {
+    "run": "sqrt-05",
+    "statement": "Repeating gives about 1.4142.",
+    "expression": "(previous_estimate + radicand / previous_estimate) / averaging_divisor ≈ rounded_result",
+    "variables": {
+      "previous_estimate": "1.4167",
+      "radicand": "2",
+      "averaging_divisor": "2",
+      "precision_decimal_places": "4"
+    },
+    "input_provenance_refs": {
+      "previous_estimate": "illustrative",
+      "radicand": "illustrative",
+      "averaging_divisor": "illustrative",
+      "precision_decimal_places": "illustrative"
+    },
+    "proposed_result": "1.4142"
+  }
+]

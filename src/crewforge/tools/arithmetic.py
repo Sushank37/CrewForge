@@ -430,8 +430,9 @@ def example_matches_statement(record: ToolExecutionRecord, statement: str) -> bo
         return False
     result = extract_numbers_from_text(str(record.proposed_result or record.computed_result))
     operands = extract_numbers_from_text(" ".join(record.variables.values()))
-    stated = extract_numbers_from_text(statement)
-    return bool(result and result <= stated and stated <= operands | result)
+    allowed = operands | result
+    stated = arithmetic_display_numbers(statement, allowed)
+    return bool(result and result <= stated and stated <= allowed)
 
 
 def make_tool_target(
@@ -755,6 +756,33 @@ def extract_numbers_from_text(text: str) -> set[Decimal]:
         if val.is_finite():
             found.add(val)
     return found
+
+
+_DISPLAY_FRACTION = re.compile(
+    r"(?<![\w./])([+-]?\d{1,12}) *[/÷] *([+-]?\d{1,12})(?![\w/]|\.\d)"
+    r"(?: *≈ *([+-]?\d{1,12}(?:\.\d{1,12})?)(?!\w|\.\d))?"
+)
+
+
+def arithmetic_display_numbers(text: str, known: set[Decimal]) -> set[Decimal]:
+    """Recognize exact fractional spellings of known values in calculation text."""
+    def canonical_fraction(match: re.Match[str]) -> str:
+        numerator, denominator, rendered_approximation = match.groups()
+        if Decimal(denominator) == 0:
+            return match[0]
+        value = Decimal(numerator) / Decimal(denominator)
+        if value not in known:
+            return match[0]
+        if rendered_approximation is not None:
+            rounded = Decimal(rendered_approximation)
+            half_last_place = Decimal(5).scaleb(rounded.as_tuple().exponent - 1)
+            if abs(value - rounded) > half_last_place:
+                return match[0]
+        return format_decimal(value)
+
+    text = text.replace("−", "-").replace("％", "%")
+    text = re.sub(r"(?<=\d)[\u00a0\u202f](?=\d{3}\b)", ",", text)
+    return extract_numbers_from_text(_DISPLAY_FRACTION.sub(canonical_fraction, text))
 
 
 _SENTENCE_OR_PARA_BREAK_RE = re.compile(r"(?:(?<!\d)\.(?!\d)|;|\n\s*\n)")

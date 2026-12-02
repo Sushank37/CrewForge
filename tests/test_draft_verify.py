@@ -7,6 +7,7 @@ import pytest
 
 from crewforge.config import CrewForgeSettings
 from crewforge.core.budget import BudgetManager
+from crewforge.core.draft_arithmetic import normalize_draft_arithmetic
 from crewforge.core.draft_verify import (
     DraftAtom,
     DraftExtraction,
@@ -20,11 +21,13 @@ from crewforge.core.ledger import ClaimLedger
 from crewforge.core.orchestrator import NetworkRunner
 from crewforge.core.retrieval import ReferenceDocument
 from crewforge.providers.base import ProviderError, ProviderResponseError, ProviderTimeoutError
+from crewforge.schemas import ArithmeticRequest
 from crewforge.storage.database import Database
+from crewforge.tools.arithmetic import DeterministicArithmeticTool
 from tests.fake_provider import FakeProvider
 
 
-async def run_case(tmp_path, handler, prompt, docs=(), **kwargs):
+async def run_case(tmp_path, handler, prompt, docs=(), *, provider=None, **kwargs):
     settings = CrewForgeSettings(
         _env_file=None, db_path=tmp_path / "draft.sqlite", enable_draft_verify=True,
         max_retries=0, **kwargs,
@@ -32,8 +35,10 @@ async def run_case(tmp_path, handler, prompt, docs=(), **kwargs):
     database = Database(settings.db_path)
     try:
         await database.initialize()
-        runner = NetworkRunner(provider=FakeProvider(handler=handler), database=database,
-                               budget_manager=BudgetManager(database, settings), settings=settings)
+        runner = NetworkRunner(
+            provider=provider or FakeProvider(handler=handler), database=database,
+            budget_manager=BudgetManager(database, settings), settings=settings,
+        )
         result = await runner.run(prompt, reference_documents=list(docs))
         return result, await database.get_run_trace(result.run_id)
     finally:
@@ -134,12 +139,15 @@ async def test_draft_record_faults_and_scoped_conflicts(tmp_path):
             if len(rows) == 1:
                 assert rows[0]["index"] == 1 and rows[0]["text"] == valid
                 return {"checks": [approval(1, valid)]}
-            assert [c["text"] for c in rows] == [valid, superseded, off_scope]
+            assert [c["text"] for c in rows] == [valid, superseded, off_scope, pronoun, fragment]
+            assert all(r["deterministic_outcome"] == "unverifiable" for r in rows[3:])
             statuses = [
                 approval(1, valid),
                 {"index": 1, "verdict": "unsupported", "reason": "Conflicting duplicate."},
                 {"index": 2, "verdict": "contradicted", "reason": "Superseded authorization."},
                 {"index": 3, "verdict": "unsupported", "reason": "Wrong release scope."},
+                {"index": 4, "verdict": "unsupported", "reason": "No pronoun in the records."},
+                {"index": 5, "verdict": "unsupported", "reason": "Incomplete proposition."},
                 {"index": 100, "verdict": "supported", "reason": "Invalid index."},
             ]
             return {"checks": statuses}
@@ -152,7 +160,7 @@ async def test_draft_record_faults_and_scoped_conflicts(tmp_path):
                                       "Mira signed the current release. "
                                       "Rin signed a separate release.")]
     result, trace = await run_case(tmp_path, handler, "Use the register. Name who signed.", docs)
-    assert calls == [[valid, superseded, off_scope], [valid]]
+    assert calls == [[valid, superseded, off_scope, pronoun, fragment], [valid]]
     assert result.status.value == "completed" and valid in result.answer
     assert all(text not in result.answer for text in texts[1:])
     assert len([v for v in trace.review_verdicts if v.decision.value != "approve"]) == 5
@@ -306,3 +314,199 @@ async def test_every_draft_stage_retries_transient_errors_once(tmp_path, status)
     assert result.usage.model_calls <= 16
     assert result.status.value == "completed"
     assert claim in result.answer and add in result.answer
+
+
+@pytest.mark.parametrize(("expression", "values", "proposed"), [
+    ("result × result", {"result": "5"}, "25"),
+    ("result x result", {"result": "5"}, "25"),
+    ("x x result", {"x": "2", "result": "5"}, "10"),
+    ("(x + number ÷ x) ÷ divisor", {"x": "3", "number": "10", "divisor": "2"}, "19/6"),
+    ("(x + number ÷ x) ÷ divisor",
+     {"x": "3", "number": "10", "divisor": "2"}, "19/6 ≈ 3.166667"),
+    ("(x + number ÷ x) ÷ divisor",
+     {"x": "19/6", "number": "10", "divisor": "2"}, "721/228"),
+    ("total − difference ≈ 1,000", {"total": "1,050", "difference": "50"}, "1,000"),
+    ("rate * subtotal", {"rate": "10％", "subtotal": "1,500"}, "150"),
+    ("1,500 − 500", {"full": "1,500", "part": "500"}, "1000"),
+])
+def test_replay_paid_arithmetic_notation(expression, values, proposed):
+    request = ArithmeticRequest(
+        expression=expression, variables=values, proposed_result=proposed,
+    )
+    normalized = normalize_draft_arithmetic(request)
+    record = DeterministicArithmeticTool.evaluate(
+        run_id="run", actor="tester", request=normalized,
+    )
+    assert record.success and record.matches_proposed is True, record.error
+
+
+def test_notation_preserves_function_arguments_modulo_and_inconsistent_approximation():
+    for text in ("avg(1,234)", "10 % -3", "a≈9"):
+        request = ArithmeticRequest(expression=text, proposed_result="1")
+        assert normalize_draft_arithmetic(request).expression == text
+    request = ArithmeticRequest(expression="rate", proposed_result="19/6 ≈ 3.9")
+    assert normalize_draft_arithmetic(request).proposed_result == "19/6 ≈ 3.9"
+
+
+@pytest.mark.asyncio
+async def test_unparseable_calculation_reaches_reviewer_without_weakening_release(tmp_path):
+    method = "Average the positive guess with the number divided by the guess."
+    no_parse = "Example: For 10 and a starting guess of 3, the next guess is 19/6."
+    fraction = "Example: For 10 and a guess of 3, the updated estimate is 19/6 ≈ 3.166667."
+    reviewed = []
+
+    def handler(prompt, schema):
+        ctx = json.loads(prompt)
+        if schema is DraftOutput:
+            return {"answer": f"{method}\n{no_parse}\n{fraction}",
+                    "requirements": ["Give an averaging method and demonstrate it"]}
+        if schema is DraftExtraction:
+            return {"claims": [{"text": method, "claim_class": "general_knowledge"}, *[
+                {"text": text, "claim_class": "computed", "computation": {
+                    "expression": expression, "variable_bindings": [
+                        {"name": "guess", "value": "3", "provenance_ref": "illustrative"},
+                        {"name": "number", "value": "10", "provenance_ref": "illustrative"},
+                    ], "proposed_result": "19/6 ≈ 3.166667",
+                }} for text, expression in (
+                    (no_parse, "bad syntax!"), (fraction, "avg(guess, number ÷ guess)"),
+                )
+            ]]}
+        if schema is DraftReview:
+            reviewed.extend(ctx["claims"])
+            return {"checks": [approval(c["index"], c["text"]) for c in ctx["claims"]]}
+        assert schema is DraftRepair
+        return {"changes": []}
+
+    result, trace = await run_case(tmp_path, handler, "Describe Newton averaging.")
+    states = {c["text"]: c["deterministic_outcome"] for c in reviewed}
+    assert states == {method: "unverifiable", no_parse: "unverifiable", fraction: "verified"}
+    assert method in result.answer and fraction in result.answer and no_parse not in result.answer
+    claims = {c.claim_id: c.statement for c in trace.claims}
+    verdict, = [v for v in trace.review_verdicts if claims[v.claim_id] == no_parse]
+    assert verdict.decision.value == "unresolved"
+    assert "release requires verified evidence or arithmetic" in verdict.rationale
+
+
+@pytest.mark.asyncio
+async def test_how_to_checklist_prevents_false_completion_when_example_is_omitted(tmp_path):
+    method = "Divide each observation by the reference value."
+    stop = "Check that the reference value maps to one before using the results."
+
+    def handler(prompt, schema):
+        ctx = json.loads(prompt)
+        if schema is DraftOutput:
+            assert len(ctx["mandatory_checklist"]) == 3
+            return {"answer": f"{method}\n{stop}", "requirements": ["Explain normalization."]}
+        if schema is DraftExtraction:
+            return {"claims": [
+                {"text": text, "claim_class": "general_knowledge"} for text in (method, stop)
+            ]}
+        if schema is DraftReview:
+            mark = approval(1, method)
+            mark["coverage"].extend([
+                {"requirement": "deliv_2", "quote": "An example absent from all released text."},
+                {"requirement": "deliv_4", "quote": method},
+            ])
+            return {"checks": [mark, approval(2, stop, "deliv_3")]}
+        assert schema is DraftRepair
+        assert set(ctx["open_requirements"]) == {"deliv_2"}
+        assert ctx["verified_method"] == [method]
+        return {"changes": []}
+
+    result, trace = await run_case(tmp_path, handler, "How can I normalize measurements?")
+    assert result.status.value == "partial"
+    assert result.verification.answer_complete is False
+    assert method in result.answer and stop in result.answer
+    summary = next(e.payload for e in trace.events if e.event_type == "draft_verify_summary")
+    assert summary["draft_checklist"] == ["Explain normalization."]
+    assert len(summary["mandatory_checklist"]) == 3
+    method_item, example_item, check_item, _ = summary["checklist"]
+    assert [q["quote"] for q in method_item["verified_quotes"]] == [method]
+    assert example_item["verified_quotes"] == []
+    assert [q["quote"] for q in check_item["verified_quotes"]] == [stop]
+    assert summary["open_requirements"] == [example_item["requirement"]]
+    assert summary["deterministic_outcomes"] == {"verified": 0, "disproved": 0, "unverifiable": 2}
+
+
+@pytest.mark.asyncio
+async def test_review_rejects_real_run_five_per_step_guarantee(tmp_path):
+    false = "This gives a better estimate: new x = (x + original number ÷ x) ÷ 2."
+    correction = (
+        "After the first step the estimate is at least the true root, "
+        "and later estimates decrease unless already exact."
+    )
+    method = (
+        "For a positive number, start with a positive guess and average it "
+        "with the number divided by that guess."
+    )
+    initial = True
+
+    def handler(prompt, schema):
+        nonlocal initial
+        ctx = json.loads(prompt)
+        if schema is DraftOutput:
+            return {"answer": f"{method}\n{false}", "requirements": ["Give an update rule."]}
+        if schema is DraftExtraction:
+            texts = (method, false) if initial else (correction,)
+            return {"claims": [
+                {"text": text, "claim_class": "general_knowledge"} for text in texts
+            ]}
+        if schema is DraftReview:
+            instruction = provider.calls[-1]["system_prompt"]
+            assert "Check every assertion" in instruction and "first step" in instruction
+            if initial:
+                return {"checks": [approval(1, method), {
+                    "index": 2, "verdict": "contradicted",
+                    "reason": "The update is correct; the first step can increase error: "
+                              "n=4 and x=0.1 gives 20.05.",
+                }]}
+            return {"checks": [approval(1, correction)]}
+        assert schema is DraftRepair
+        claim, = ctx["failed_claims"]
+        assert claim["claim"] == false and "increase error" in claim["reason"]
+        initial = False
+        return {"changes": [{"replaces": claim["id"], "text": correction}]}
+
+    provider = FakeProvider(handler=handler)
+    result, trace = await run_case(
+        tmp_path, handler, "Describe the update rule.", provider=provider,
+    )
+    assert false not in result.answer and correction in result.answer
+    assert result.status.value == "completed"
+    verdict, = [v for v in trace.review_verdicts if v.decision.value == "reject"]
+    assert "first step can increase error" in verdict.rationale
+
+
+def test_explicit_approximation_rounds_only_an_illustrative_calculation():
+    request = ArithmeticRequest(
+        expression="avg(guess, number ÷ guess) ≈ 3.17", proposed_result="3.17",
+        variable_bindings=[
+            {"name": "guess", "value": 3, "provenance_ref": "illustrative"},
+            {"name": "number", "value": 10, "provenance_ref": "illustrative"},
+        ],
+    )
+    text = "Example: For 10 and a guess of 3, the next estimate is ≈ 3.17."
+    normalized = normalize_draft_arithmetic(request, statement=text)
+    record = DeterministicArithmeticTool.evaluate(
+        run_id="example", actor="test", request=normalized,
+    )
+    assert record.success and record.inputs_grounded and record.matches_proposed is True
+    assert record.computed_result == "3.17"
+
+
+def test_replay_every_archived_arithmetic_parser_failure():
+    path = Path(__file__).parent / "fixtures" / "draft_verify_arithmetic_notation.json"
+    rows = json.loads(path.read_text())
+    assert len(rows) == 23 and len({row["run"] for row in rows}) == 5
+    decoded = []
+    for row in rows:
+        request = ArithmeticRequest.model_validate(row)
+        original = DeterministicArithmeticTool.evaluate(run_id="original", actor="test",
+                                                        request=request)
+        assert not original.success
+        normalized = normalize_draft_arithmetic(request, statement=row["statement"])
+        current = DeterministicArithmeticTool.evaluate(run_id="replay", actor="test",
+                                                       request=normalized)
+        if current.success:
+            decoded.append(current.matches_proposed)
+    assert len(decoded) >= 12 and all(decoded)
