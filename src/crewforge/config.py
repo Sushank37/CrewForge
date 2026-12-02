@@ -125,6 +125,7 @@ class CrewForgeSettings(BaseSettings):
     enable_v62_collaboration: bool = False
     enable_v7_collaboration: bool = False
     enable_compact_construction: bool = False
+    enable_draft_verify: bool = False
     enable_v7_reassignment: bool = True
 
     @property
@@ -293,15 +294,17 @@ class CrewForgeSettings(BaseSettings):
             override = self.planner_max_output_tokens
         elif operation in {
             "worker", "worker_full_tools", "worker_document_salvage", "worker_followup",
-            "requirement_recovery",
+            "requirement_recovery", "draft_answer", "draft_extract",
         }:
             override = self.worker_max_output_tokens
         elif operation in {
             "review", "review_evidence", "review_consistency", "review_conflicts",
-            "coverage_review", "document_answer_audit",
+            "coverage_review", "document_answer_audit", "draft_review", "draft_review_conflicts",
         }:
             override = self.review_max_output_tokens
-        elif operation in {"revision", "document_atom_repair", "document_coverage_repair"}:
+        elif operation in {
+            "revision", "document_atom_repair", "document_coverage_repair", "draft_repair",
+        }:
             override = self.revision_max_output_tokens
         elif operation == "synthesis":
             override = self.synthesis_max_output_tokens

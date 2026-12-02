@@ -13,6 +13,7 @@ from crewforge.core.budget import BudgetError, BudgetExceededError, BudgetManage
 from crewforge.core.claim_graph import ClaimDependencyGraph
 from crewforge.core.collaborative import CollaborativeSolver
 from crewforge.core.competitive import CompetitiveSolver, use_discrete_path
+from crewforge.core.draft_verify import DraftVerifyPipeline
 from crewforge.core.executor import ModelExecutor, RunDeadlineExceededError
 from crewforge.core.ledger import ClaimLedger
 from crewforge.core.messaging import MessageBus
@@ -534,6 +535,41 @@ class NetworkRunner:
                 ingested_docs = await retriever.ingest_into_ledger(
                     database=self._db, run_id=resolved_run_id, actor="lead"
                 )
+
+            if self._settings.enable_draft_verify:
+                if self._settings.max_model_calls_per_run > 16:
+                    raise ValueError("Draft verification requires a model-call cap of 16 or fewer.")
+                gate = await DraftVerifyPipeline(
+                    executor=self._executor, database=self._db, ledger=self._ledger,
+                ).run(resolved_run_id, cleaned_prompt, ingested_docs, run_deadline_monotonic)
+                assert gate.gate_record is not None
+                trace = await self._db.get_run_trace(resolved_run_id)
+                assert trace is not None
+                models = [e.payload["returned_model"] for e in trace.events
+                          if e.event_type == "model_call_completed"
+                          and e.payload.get("returned_model")]
+                result = RunResult(
+                    run_id=resolved_run_id, mode="network", prompt=cleaned_prompt,
+                    provider=self._provider.provider_name, model=self._provider.model_name,
+                    returned_model=models[-1] if models else None,
+                    status=(RunStatus.COMPLETED if gate.gate_record.release_mode == "full"
+                            else RunStatus.PARTIAL),
+                    answer=gate.rendered_answer, conversational_answer=gate.conversational_answer,
+                    verification=gate.verification, referenced_claim_ids=gate.referenced_claim_ids,
+                    missing_information=gate.missing_information,
+                    synthesis_mode="draft_verify",
+                    usage=await self._db.aggregate_run_usage(resolved_run_id),
+                    latency_ms=(time.perf_counter() - start_perf) * 1000,
+                    created_at=created_at, completed_at=datetime.now(UTC),
+                )
+                await self._db.complete_run(result)
+                await self._db.append_event(ExecutionEvent(
+                    run_id=resolved_run_id, actor="lead", event_type="run_completed",
+                    message=f"Draft verification finished with status={result.status.value}.",
+                    payload={"status": result.status.value,
+                             "release_mode": gate.gate_record.release_mode},
+                ))
+                return result
 
             if (
                 (self._settings.enable_v6_competitive_reasoning
