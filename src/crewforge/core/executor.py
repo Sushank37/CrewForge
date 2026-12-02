@@ -84,6 +84,7 @@ class ModelExecutor:
         expand_truncated_output: bool = True,
         retry_transient_once: bool = False,
         reserve_calls_on_recovery: int = 0,
+        max_attempts: int | None = None,
         run_deadline_monotonic: float | None = None,
     ) -> StructuredGenerationResult[T]:
         """Run a structured generation call with per-attempt reservation and bounded retries."""
@@ -260,7 +261,9 @@ class ModelExecutor:
                     and time.monotonic() >= run_deadline_monotonic
                 ):
                     raise RunDeadlineExceededError("Run deadline elapsed after timeout.") from exc
-                if transport_retries >= max_retries:
+                if transport_retries >= max_retries or (
+                    max_attempts is not None and attempt_index + 1 >= max_attempts
+                ):
                     raise err from exc
                 transport_retries += 1
 
@@ -307,6 +310,8 @@ class ModelExecutor:
                         },
                     )
                 )
+                if max_attempts is not None and attempt_index + 1 >= max_attempts:
+                    raise
                 # A complete HTTP response can still be truncated. Count and reserve the
                 # new call normally, separately from transport retries.
                 limit = min(self._settings.structured_recovery_max_output_tokens, bounded_out * 2)
@@ -331,7 +336,8 @@ class ModelExecutor:
                     attempt_index += 1
                     continue
                 transient = (
-                    err.status_code in {429, 500, 502, 503, 504} or err.code == "timeout"
+                    (err.status_code in {429, 500, 502, 503, 504}
+                     or err.code in {"timeout", "connection_error"})
                     if retry_transient_once else err.retryable
                 )
                 if not transient or transport_retries >= max_retries:

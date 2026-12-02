@@ -1,5 +1,6 @@
 """Offline regressions for the selectable draft-first path."""
 
+import asyncio
 import json
 from pathlib import Path
 
@@ -10,7 +11,6 @@ from crewforge.core.budget import BudgetManager
 from crewforge.core.draft_arithmetic import normalize_draft_arithmetic
 from crewforge.core.draft_verify import (
     DraftAtom,
-    DraftExtraction,
     DraftOutput,
     DraftRepair,
     DraftReview,
@@ -20,11 +20,41 @@ from crewforge.core.executor import ModelExecutor
 from crewforge.core.ledger import ClaimLedger
 from crewforge.core.orchestrator import NetworkRunner
 from crewforge.core.retrieval import ReferenceDocument
-from crewforge.providers.base import ProviderError, ProviderResponseError, ProviderTimeoutError
+from crewforge.providers.base import (
+    ProviderConnectionError,
+    ProviderError,
+    ProviderResponseError,
+    ProviderTimeoutError,
+)
 from crewforge.schemas import ArithmeticRequest
 from crewforge.storage.database import Database
 from crewforge.tools.arithmetic import DeterministicArithmeticTool
 from tests.fake_provider import FakeProvider
+
+
+class DraftExtraction:
+    """Sentinel for translating old scripted fixtures at the test boundary."""
+
+
+def claims_first_fixture(handler):
+    """Pack previously separate scripted draft and extraction outputs into one response."""
+    def scripted(prompt, schema):
+        response = handler(prompt, schema)
+        if not isinstance(response, dict):
+            return response
+        if schema is DraftOutput and "answer" in response:
+            claims = handler(json.dumps({"sections": [response["answer"]]}), DraftExtraction)
+            return {"claims": claims["claims"], "requirements": response["requirements"]}
+        if schema is DraftRepair and any("claim_class" not in p for p in response["changes"]):
+            patches = response["changes"]
+            claims = handler(
+                json.dumps({"sections": [p["text"] for p in patches]}), DraftExtraction,
+            )
+            edits = {p["text"]: p.get("replaces") for p in patches}
+            return {"changes": [{**claim, "replaces": edits.get(claim["text"])}
+                                for claim in claims["claims"]]}
+        return response
+    return scripted
 
 
 async def run_case(tmp_path, handler, prompt, docs=(), *, provider=None, **kwargs):
@@ -36,7 +66,8 @@ async def run_case(tmp_path, handler, prompt, docs=(), *, provider=None, **kwarg
     try:
         await database.initialize()
         runner = NetworkRunner(
-            provider=provider or FakeProvider(handler=handler), database=database,
+            provider=provider or FakeProvider(handler=claims_first_fixture(handler)),
+            database=database,
             budget_manager=BudgetManager(database, settings), settings=settings,
         )
         result = await runner.run(prompt, reference_documents=list(docs))
@@ -105,7 +136,7 @@ async def test_draft_verifies_example_and_repairs_missing_quote_only(tmp_path):
     assert summary["claims_by_class"] == {"general_knowledge": 1, "computed": 2}
     assert summary["repair_loops"] == 1 and summary["reviewer_verdicts"] == {"supported": 3}
     assert [r.computed_result for r in trace.tool_executions] == ["3.25", "3.25"]
-    assert result.usage.model_calls == 6
+    assert result.usage.model_calls == 4
 
 
 @pytest.mark.asyncio
@@ -222,22 +253,13 @@ async def test_draft_review_ladder_does_not_consume_other_chunk(tmp_path):
         return {"changes": []}
 
     result, trace = await run_case(
-        tmp_path, handler, "Report the final proposition", review_max_output_tokens=100,
+        tmp_path, handler, "Report the final proposition", draft_review_max_output_tokens=100,
         structured_recovery_max_output_tokens=400,
     )
-    assert call_sizes == [10, 10, 10, 1]
+    assert sorted(call_sizes) == [1, 10, 10]
     assert statements[-1] in result.answer and statements[0] not in result.answer
     assert result.usage.model_calls <= 16
     assert len([v for v in trace.review_verdicts if v.decision.value == "unresolved"]) == 10
-
-
-def test_extraction_anchors_full_assertions():
-    from crewforge.core.draft_verify import _draft_offset
-
-    assert _draft_offset("The register says the test may not begin.", "the test may") == -1
-    assert _draft_offset("The example is 3.25 exactly.", "The example is 3.") == -1
-    draft = "A condition applies. A separate fact follows."
-    assert _draft_offset(draft, "A separate fact follows.") > 0
 
 
 @pytest.mark.asyncio
@@ -257,10 +279,12 @@ async def test_replay_all_recorded_paid_extractor_and_repair_artifacts(tmp_path)
             database=db, ledger=ClaimLedger(db),
         )
         for run in archived["runs"]:
-            assert DraftOutput.model_validate({"answer": run["draft"]}).answer == run["draft"]
+            assert run["draft"].strip()
             for patches in run["repair_proposals"]:
-                output = DraftRepair.model_validate({"changes": patches})
-                assert [p.model_dump() for p in output.changes] == patches
+                typed = [{**p, "claim_class": "general_knowledge"} for p in patches]
+                output = DraftRepair.model_validate({"changes": typed})
+                assert [{"replaces": p.replaces, "text": p.text}
+                        for p in output.changes] == patches[:10]
                 repairs += 1
             for batch in run["extractions"]:
                 assert batch["proposed_count"] >= len(batch["retained"])
@@ -290,7 +314,7 @@ async def test_every_draft_stage_retries_transient_errors_once(tmp_path, status)
 
     def handler(prompt, schema):
         ctx = json.loads(prompt)
-        key = (schema, tuple(ctx.get("sections", [])), len(ctx.get("claims", [])))
+        key = (schema, tuple(c["text"] for c in ctx.get("claims", [])))
         attempts[key] = attempts.get(key, 0) + 1
         if attempts[key] == 1:
             if status is None:
@@ -298,11 +322,10 @@ async def test_every_draft_stage_retries_transient_errors_once(tmp_path, status)
             return ProviderError("Transient HTTP response.", code="api_error", status_code=status,
                                  provider="fake", model="m")
         if schema is DraftOutput:
-            return {"answer": claim, "requirements": ["Give the claim", "Fill the gap"]}
-        if schema is DraftExtraction:
-            return {"claims": [{"text": ctx["sections"][0], "claim_class": "general_knowledge"}]}
+            return {"claims": [{"text": claim, "claim_class": "general_knowledge"}],
+                    "requirements": ["Give the claim", "Fill the gap"]}
         if schema is DraftRepair:
-            return {"changes": [{"text": add}]}
+            return {"changes": [{"text": add, "claim_class": "general_knowledge"}]}
         assert schema is DraftReview
         text = ctx["claims"][0]["text"]
         return {"checks": [approval(1, text, "deliv_1" if text == claim else "deliv_2")]}
@@ -310,7 +333,7 @@ async def test_every_draft_stage_retries_transient_errors_once(tmp_path, status)
     result, trace = await run_case(tmp_path, handler, "Give both verified results.")
     retries = [e.payload["operation"] for e in trace.events
                if e.event_type == "draft_transient_retry"]
-    assert {"draft_answer", "draft_extract", "draft_review", "draft_repair"} <= set(retries)
+    assert {"draft_answer", "draft_review", "draft_repair"} == set(retries)
     assert result.usage.model_calls <= 16
     assert result.status.value == "completed"
     assert claim in result.answer and add in result.answer
@@ -377,7 +400,9 @@ async def test_unparseable_calculation_reaches_reviewer_without_weakening_releas
         assert schema is DraftRepair
         return {"changes": []}
 
-    result, trace = await run_case(tmp_path, handler, "Describe Newton averaging.")
+    result, trace = await run_case(
+        tmp_path, handler, "Describe Newton averaging.", draft_verify_mode="strict",
+    )
     states = {c["text"]: c["deterministic_outcome"] for c in reviewed}
     assert states == {method: "unverifiable", no_parse: "unverifiable", fraction: "verified"}
     assert method in result.answer and fraction in result.answer and no_parse not in result.answer
@@ -467,7 +492,7 @@ async def test_review_rejects_real_run_five_per_step_guarantee(tmp_path):
         initial = False
         return {"changes": [{"replaces": claim["id"], "text": correction}]}
 
-    provider = FakeProvider(handler=handler)
+    provider = FakeProvider(handler=claims_first_fixture(handler))
     result, trace = await run_case(
         tmp_path, handler, "Describe the update rule.", provider=provider,
     )
@@ -565,10 +590,11 @@ async def test_mode_preserves_disproof_and_allows_reviewed_examples(tmp_path, mo
     assert summary["deterministic_outcomes"]["disproved"] == 1
 
 
-def test_config_selects_advisory_from_environment(monkeypatch):
-    assert CrewForgeSettings(_env_file=None).draft_verify_mode == "strict"
-    monkeypatch.setenv("CREWFORGE_DRAFT_VERIFY_MODE", "advisory")
+def test_config_defaults_to_advisory_and_accepts_strict_override(monkeypatch):
+    monkeypatch.delenv("CREWFORGE_DRAFT_VERIFY_MODE", raising=False)
     assert CrewForgeSettings(_env_file=None).draft_verify_mode == "advisory"
+    monkeypatch.setenv("CREWFORGE_DRAFT_VERIFY_MODE", "strict")
+    assert CrewForgeSettings(_env_file=None).draft_verify_mode == "strict"
 
 
 @pytest.mark.asyncio
@@ -604,3 +630,204 @@ async def test_advisory_checks_grounded_approximation_again_at_the_gate(tmp_path
     assert trace.tool_executions[0].matches_proposed is False
     assert text in result.answer and result.status.value == "completed"
     assert trace.review_verdicts[0].review_dimension == "draft_recomputed_approximation"
+
+
+def general(text):
+    return {"text": text, "claim_class": "general_knowledge"}
+
+
+@pytest.mark.asyncio
+async def test_claims_first_keeps_order_and_isolates_invalid_rows(tmp_path):
+    first = "Keep the first complete statement."
+    second = "Keep the second complete statement."
+    fragment = "An incomplete sentence that ends when the"
+    untyped = "A missing class cannot invalidate the batch."
+
+    def handler(prompt, schema):
+        ctx = json.loads(prompt)
+        if schema is DraftOutput:
+            return json.dumps({"claims": [
+                general(first), general(fragment), general(first), {"text": untyped},
+                general(second),
+            ], "requirements": ["Report both valid statements"]})
+        if schema is DraftReview:
+            assert [c["text"] for c in ctx["claims"]] == [first, fragment, second]
+            return {"checks": [approval(c["index"], c["text"]) for c in ctx["claims"]]}
+        assert schema is DraftRepair
+        return {"changes": []}
+
+    result, trace = await run_case(tmp_path, handler, "Report the statements.")
+    assert result.answer.index(first) < result.answer.index(second)
+    assert result.answer.count(first) == 1
+    assert fragment not in result.answer and untyped not in result.answer
+    assert result.usage.model_calls == 3
+    stage = next(e for e in trace.events if e.event_type == "draft_answer_written")
+    assert untyped in stage.payload["raw_output"]
+    assert not any(e.payload.get("operation") == "draft_extract" for e in trace.events)
+
+
+@pytest.mark.asyncio
+async def test_verify_chunks_run_concurrently_and_timeout_isolated(tmp_path):
+    first = [f"Statement {i} belongs to the interrupted chunk." for i in range(10)]
+    independent = "The independently verified conclusion remains available."
+    second_started = asyncio.Event()
+    attempted = 0
+
+    def handler(prompt, schema):
+        ctx = json.loads(prompt)
+        if schema is DraftOutput:
+            return {"claims": [general(text) for text in (*first, independent)],
+                    "requirements": ["Report the independent conclusion", "Check the first group"]}
+        if schema is DraftReview:
+            assert ctx["claims"][0]["text"] == independent
+            return {"checks": [approval(1, independent)]}
+        assert schema is DraftRepair
+        return {"changes": []}
+
+    class ParallelProvider(FakeProvider):
+        async def generate_structured(self, prompt, response_model, **kwargs):
+            nonlocal attempted
+            if response_model is DraftReview:
+                claims = json.loads(prompt)["claims"]
+                if claims[0]["text"] in first:
+                    attempted += 1
+                    await asyncio.wait_for(second_started.wait(), timeout=2)
+                    raise ProviderTimeoutError("Only the first chunk timed out.",
+                                               provider="fake", model="m")
+                second_started.set()
+            return await super().generate_structured(prompt, response_model, **kwargs)
+
+    result, trace = await run_case(
+        tmp_path, handler, "Report findings.", provider=ParallelProvider(handler=handler),
+        max_concurrency=2,
+    )
+    assert attempted == 2 and second_started.is_set()
+    assert independent in result.answer and first[0] not in result.answer
+    assert result.status.value == "partial"
+    assert any("Only the first chunk" in message for message in result.missing_information)
+    assert len([v for v in trace.review_verdicts if v.decision.value == "unresolved"]) == 10
+
+
+@pytest.mark.asyncio
+async def test_connection_error_in_repair_preserves_verified_claim_and_reserve(tmp_path):
+    text = "The confirmed part of the answer remains available."
+    repairs = 0
+
+    def handler(prompt, schema):
+        if schema is DraftOutput:
+            return {"claims": [general(text)],
+                    "requirements": ["Give the confirmed part", "Add detail"]}
+        if schema is DraftReview:
+            return {"checks": [approval(1, text)]}
+        assert schema is DraftRepair
+        nonlocal repairs
+        repairs += 1
+        return ProviderConnectionError("Repair transport disconnected.", provider="fake", model="m")
+
+    result, trace = await run_case(tmp_path, handler, "Give the confirmed part and add detail.")
+    assert repairs == 2
+    assert result.status.value == "partial" and text in result.answer
+    assert any("Repair transport disconnected" in reason for reason in result.missing_information)
+    assert result.usage.model_calls == 4
+    assert any(e.event_type == "draft_transient_retry" for e in trace.events)
+
+
+@pytest.mark.asyncio
+async def test_rounded_equality_is_rewritten_before_independent_review(tmp_path):
+    initial = "Example: For 10 and an estimate of 3, the update (3 + 10/3) / 2 = 3.1667."
+    corrected = initial.replace(" = ", " ≈ ")
+
+    def handler(prompt, schema):
+        if schema is DraftOutput:
+            return {"requirements": ["Show the estimate"], "claims": [{
+                "text": initial, "claim_class": "computed", "computation": {
+                    "expression": "(guess + number / guess) / divisor",
+                    "proposed_result": "3.1667",
+                    "variable_bindings": [
+                        {"name": "guess", "value": 3, "provenance_ref": "illustrative"},
+                        {"name": "number", "value": 10, "provenance_ref": "illustrative"},
+                        {"name": "divisor", "value": 2, "provenance_ref": "illustrative"},
+                    ],
+                },
+            }]}
+        assert schema is DraftReview
+        atom, = json.loads(prompt)["claims"]
+        assert atom["text"] == corrected and atom["deterministic_outcome"] == "verified"
+        return {"checks": [approval(1, corrected)]}
+
+    result, trace = await run_case(tmp_path, handler, "Show the updated estimate.",
+                                   draft_verify_mode="strict")
+    assert corrected in result.answer and initial not in result.answer, result.error
+    assert result.status.value == "completed" and result.usage.model_calls == 2
+    assert any(e.event_type == "draft_rounding_rewritten" for e in trace.events)
+
+
+@pytest.mark.asyncio
+async def test_replay_advisory_reviews_without_inventing_definitions(tmp_path):
+    path = Path(__file__).parent / "fixtures" / "draft_verify_advisory_reviewer_replay.json"
+    records = json.loads(path.read_text())
+    by_run = {item["run"]: item for item in records}
+    for item in records:
+        assert item["draft"]
+        past, _ = DraftReview.model_validate_json(item["raw_review"]).reconcile(
+            {item["claim_index"]}
+        )
+        assert past[item["claim_index"]].verdict == (
+            "supported" if item["run"] == 4 else "contradicted"
+        )
+        for raw in item["raw_repairs"]:
+            # Historical repairs were prose fields. Only supply the new shape in the replay.
+            patches = json.loads(raw)["changes"]
+            typed = [{**patch, "claim_class": "general_knowledge"} for patch in patches]
+            repaired = DraftRepair.model_validate({"changes": typed})
+            assert [patch.text for patch in repaired.changes] == [p["text"] for p in patches[:10]]
+
+    missing_symbol = by_run[4]["claim"]
+    generic_method = by_run[2]["claim"]
+
+    def handler(prompt, schema):
+        if schema is DraftOutput:
+            return {"claims": [general(missing_symbol), general(generic_method)],
+                    "requirements": ["Explain the general method."]}
+        if schema is DraftReview:
+            instruction = provider.calls[-1]["system_prompt"]
+            assert "Do not supply missing definitions" in instruction
+            assert "omitted condition is not grounds for rejection" in instruction
+            assert [c["text"] for c in json.loads(prompt)["claims"]] == [
+                missing_symbol, generic_method,
+            ]
+            return {"checks": [
+                {"index": 1, "verdict": "unsupported",
+                 "reason": "The claim never defines y; do not supply it."},
+                approval(2, generic_method),
+            ]}
+        assert schema is DraftRepair
+        return {"changes": []}
+
+    provider = FakeProvider(handler=handler)
+    result, trace = await run_case(
+        tmp_path, handler, "Explain the general method.", provider=provider,
+    )
+    assert missing_symbol not in result.answer and generic_method in result.answer
+    assert result.usage.model_calls == 3
+    assert any("never defines y" in v.rationale for v in trace.review_verdicts)
+
+
+@pytest.mark.asyncio
+async def test_no_repair_spends_reserved_review_call(tmp_path):
+    text = "The first independently checked conclusion remains."
+
+    def handler(prompt, schema):
+        if schema is DraftOutput:
+            return {"claims": [general(text)], "requirements": ["Give the first conclusion",
+                                                                 "Give a second conclusion"]}
+        assert schema is DraftReview
+        return {"checks": [approval(1, text)]}
+
+    result, trace = await run_case(
+        tmp_path, handler, "Give both conclusions.", draft_verify_max_calls=2,
+    )
+    assert result.status.value == "partial" and text in result.answer
+    assert result.usage.model_calls == 2
+    assert any("reserved for verification" in item for item in result.missing_information)
+    assert not any(e.event_type == "draft_repair_proposed" for e in trace.events)

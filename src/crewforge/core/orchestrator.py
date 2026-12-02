@@ -542,6 +542,9 @@ class NetworkRunner:
                 gate = await DraftVerifyPipeline(
                     executor=self._executor, database=self._db, ledger=self._ledger,
                     mode=self._settings.draft_verify_mode,
+                    max_calls=min(self._settings.draft_verify_max_calls,
+                                  self._settings.max_model_calls_per_run),
+                    deadline_seconds=self._settings.draft_verify_deadline_seconds,
                 ).run(resolved_run_id, cleaned_prompt, ingested_docs, run_deadline_monotonic)
                 assert gate.gate_record is not None
                 trace = await self._db.get_run_trace(resolved_run_id)

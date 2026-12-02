@@ -124,3 +124,25 @@ def normalize_draft_arithmetic(
     return request.model_copy(update={
         "expression": expression, "proposed_result": proposed, "variable_bindings": bindings,
     })
+
+
+_NUMERIC_EQUALITY = re.compile(
+    r"(?<![<>=!])=(?!=)\s*([+-]?(?:\d{1,3}(?:,\d{3})+|\d+)\.\d{1,12})(?!\w|\.\d)"
+)
+
+
+def rewrite_rounded_equality(text: str, proposed: str | None, computed: str | None) -> str:
+    """Correct a single displayed rounding equality when the numeric evidence is clear."""
+    if proposed is None or computed is None or not _DECIMAL.fullmatch(proposed):
+        return text
+    matches = [
+        match for match in _NUMERIC_EQUALITY.finditer(text)
+        if Decimal(match[1].replace(",", "")) == Decimal(proposed)
+    ]
+    if len(matches) != 1 or Decimal(proposed) == Decimal(computed):
+        return text
+    match = matches[0]
+    precision = len(match[1].rsplit(".", 1)[1])
+    if abs(Decimal(proposed) - Decimal(computed)) > Decimal(5).scaleb(-precision - 1):
+        return text
+    return text[:match.start()] + "≈" + text[match.start() + 1:]

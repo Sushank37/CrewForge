@@ -126,7 +126,12 @@ class CrewForgeSettings(BaseSettings):
     enable_v7_collaboration: bool = False
     enable_compact_construction: bool = False
     enable_draft_verify: bool = False
-    draft_verify_mode: Literal["advisory", "strict"] = "strict"
+    draft_verify_mode: Literal["advisory", "strict"] = "advisory"
+    draft_verify_max_calls: int = Field(default=8, ge=2, le=16)
+    draft_verify_deadline_seconds: float = Field(default=100.0, gt=2)
+    draft_answer_max_output_tokens: int = Field(default=8192, ge=64, le=128000)
+    draft_review_max_output_tokens: int = Field(default=6144, ge=64, le=128000)
+    draft_repair_max_output_tokens: int = Field(default=6144, ge=64, le=128000)
     enable_v7_reassignment: bool = True
 
     @property
@@ -291,20 +296,26 @@ class CrewForgeSettings(BaseSettings):
     def output_limit_for_operation(self, operation: str) -> int:
         """Return output-token limit for a given operation clamped to global max_output_tokens."""
         override: int | None = None
-        if operation in {"planner", "plan_repair"}:
+        if operation == "draft_answer":
+            override = self.draft_answer_max_output_tokens
+        elif operation in {"draft_review", "draft_review_conflicts"}:
+            override = self.draft_review_max_output_tokens
+        elif operation == "draft_repair":
+            override = self.draft_repair_max_output_tokens
+        elif operation in {"planner", "plan_repair"}:
             override = self.planner_max_output_tokens
         elif operation in {
             "worker", "worker_full_tools", "worker_document_salvage", "worker_followup",
-            "requirement_recovery", "draft_answer", "draft_extract",
+            "requirement_recovery",
         }:
             override = self.worker_max_output_tokens
         elif operation in {
             "review", "review_evidence", "review_consistency", "review_conflicts",
-            "coverage_review", "document_answer_audit", "draft_review", "draft_review_conflicts",
+            "coverage_review", "document_answer_audit",
         }:
             override = self.review_max_output_tokens
         elif operation in {
-            "revision", "document_atom_repair", "document_coverage_repair", "draft_repair",
+            "revision", "document_atom_repair", "document_coverage_repair",
         }:
             override = self.revision_max_output_tokens
         elif operation == "synthesis":
