@@ -948,6 +948,10 @@ class PublicJobManager:
                     and v_sum.review_completeness is not None
                 )
             )
+            if run_res.answer_status is not None:
+                verification_occurred = any(
+                    event.event_type == "draft_review_recorded" for event in trace.events
+                )
             verification_info = {
                 "independent_verification_performed": verification_occurred,
                 "honesty_gate_passed": v_sum.honesty_gate_passed if v_sum else False,
@@ -992,6 +996,9 @@ class PublicJobManager:
             "model": run_res.model,
             "returned_model": run_res.returned_model,
             "answer": run_res.answer,
+            **({"answer_status": run_res.answer_status,
+                "unverified_statements": run_res.unverified_statements}
+               if run_res.answer_status else {}),
             "sources": list(seen_sources.values()),
             "evidence": evidence_items,
             "verification": verification_info,
@@ -1034,6 +1041,9 @@ class PublicJobManager:
             "task_id": row["task_id"],
             "mode": row["mode"],
             "status": row["status"],
+            **({"answer_status": completed["answer_status"]}
+               if row["result_json"] and (completed := json.loads(row["result_json"]))
+               and completed.get("answer_status") else {}),
             "current_stage": stage,
             "progress": round(progress, 2),
             "event_count": event_count,
@@ -1248,6 +1258,17 @@ class PublicJobManager:
                 "actor": ev.actor,
                 "message": sanitize_error_message(ev.message),
                 "created_at": ev.created_at.isoformat(),
+                **({"details": {
+                    key: ev.payload[key] for key in (
+                        "draft_source", "claims", "claim_indices", "verdicts",
+                        "changes", "changed", "removed",
+                        "unverified", "round",
+                    ) if key in ev.payload
+                }} if ev.event_type in {
+                    "draft_answer_written", "draft_extracted_deterministically",
+                    "draft_review_recorded", "draft_repair_proposed", "draft_repair_discarded",
+                    "draft_release_diff",
+                } else {}),
             }
             for idx, ev in enumerate(trace.events)
         ]
@@ -1268,6 +1289,12 @@ class PublicJobManager:
             "claims_and_evidence_lineage": claims_lineage,
             "honesty_gate": gate,
             "events": events,
+            **({"draft_source": origin} if (origin := next(
+                (e.payload.get("draft_source") for e in trace.events
+                 if e.event_type == "draft_answer_written"), None
+            )) else {}),
+            **({"answer_status": trace.result.answer_status}
+               if trace.result and trace.result.answer_status else {}),
             "notice": "Anonymous public evaluation task — not a private personal workspace.",
         }
 

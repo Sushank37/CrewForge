@@ -58,6 +58,7 @@ def claims_first_fixture(handler):
 
 
 async def run_case(tmp_path, handler, prompt, docs=(), *, provider=None, **kwargs):
+    kwargs.setdefault("draft_verify_strategy", "claims_first")
     settings = CrewForgeSettings(
         _env_file=None, db_path=tmp_path / "draft.sqlite", enable_draft_verify=True,
         max_retries=0, **kwargs,

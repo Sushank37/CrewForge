@@ -424,6 +424,8 @@ class RunResult(BaseModel):
     model: str = Field(min_length=1)
     returned_model: str | None = None
     answer: str = ""
+    answer_status: Literal["completed", "completed_with_unverified"] | None = None
+    unverified_statements: list[dict[str, str]] = Field(default_factory=list)
     conversational_answer: str | None = None
     missing_information: list[str] = Field(default_factory=list)
     assumptions: list[str] = Field(default_factory=list)

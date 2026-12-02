@@ -542,6 +542,9 @@ class NetworkRunner:
                 gate = await DraftVerifyPipeline(
                     executor=self._executor, database=self._db, ledger=self._ledger,
                     mode=self._settings.draft_verify_mode,
+                    strategy=self._settings.draft_verify_strategy,
+                    baseline_output_tokens=self._settings.max_output_tokens,
+                    baseline_timeout=self._settings.request_timeout_seconds,
                     max_calls=min(self._settings.draft_verify_max_calls,
                                   self._settings.max_model_calls_per_run),
                     deadline_seconds=self._settings.draft_verify_deadline_seconds,
@@ -559,6 +562,8 @@ class NetworkRunner:
                     status=(RunStatus.COMPLETED if gate.gate_record.release_mode == "full"
                             else RunStatus.PARTIAL),
                     answer=gate.rendered_answer, conversational_answer=gate.conversational_answer,
+                    answer_status=gate.answer_status,
+                    unverified_statements=gate.unverified_statements,
                     verification=gate.verification, referenced_claim_ids=gate.referenced_claim_ids,
                     missing_information=gate.missing_information,
                     synthesis_mode="draft_verify",

@@ -141,6 +141,8 @@ class HonestyGateResult:
     confidence_notes: str = ""
     verification: VerificationSummary = field(default_factory=VerificationSummary)
     gate_record: HonestyGateRecord | None = None
+    answer_status: Literal["completed", "completed_with_unverified"] | None = None
+    unverified_statements: list[dict[str, str]] = field(default_factory=list)
 
 
 class HonestyGate:
@@ -168,6 +170,7 @@ class HonestyGate:
         answer_audit_block: str | None = None,
         answer_audit_complete: bool | None = None,
         allow_advisory_calculations: bool = False,
+        allow_semantic_draft_review: bool = False,
     ) -> HonestyGateResult:
         """Audit structured synthesis against persisted claims, tools, and verdicts."""
         all_claims = [c for c in all_claims if c.run_id == run_id]
@@ -288,6 +291,21 @@ class HonestyGate:
                 for rec in records
             )
 
+        def _semantic_draft_only(claim: Claim) -> bool:
+            return allow_semantic_draft_review and any(
+                v.decision == ReviewDecision.APPROVE and v.reviewer_id != claim.author_agent_id
+                and v.review_dimension == "draft_semantic_only"
+                for v in verdicts_by_key.get((claim.claim_id, claim.version), [])
+            )
+
+        def _approved_evidence(claim: Claim) -> list[str]:
+            ids = list(claim.evidence_ids)
+            if allow_semantic_draft_review:
+                reviews = verdicts_by_key.get((claim.claim_id, claim.version), [])
+                ids.extend(eid for verdict in reviews if verdict.decision == ReviewDecision.APPROVE
+                           for eid in verdict.evidence_refs)
+            return list(dict.fromkeys(ids))
+
         def _arithmetic_premises_current(claim: Claim) -> bool:
             """Check versioned premises, including arithmetic behind intermediate claims."""
             pending = [claim]
@@ -315,6 +333,8 @@ class HonestyGate:
                         or premise.status in {ClaimStatus.STALE, ClaimStatus.REJECTED}
                         or premise.verification_status == VerificationStatus.STALE_PENDING_REVIEW
                     ):
+                        return False
+                    if _semantic_draft_only(premise):
                         return False
                     if any(t in tool_by_id and is_illustrative(tool_by_id[t])
                            for t in premise.tool_execution_ids):
@@ -346,6 +366,8 @@ class HonestyGate:
             if tool_owners[tid].category == ClaimCategory.COMPUTATION and not is_illustrative(rec):
                 allowed_numbers.update(extract_numbers_from_text(rec.computed_result or ""))
         for claim in supported_claims:
+            if _semantic_draft_only(claim):
+                continue
             if claim.category != ClaimCategory.RECOMMENDATION and not any(
                 t in tool_by_id and is_illustrative(tool_by_id[t]) for t in claim.tool_execution_ids
             ) and _arithmetic_premises_current(claim) and (
@@ -511,7 +533,8 @@ class HonestyGate:
             if examples and (
                 latest.category != ClaimCategory.COMPUTATION
                 or (any(not example_matches_statement(t, latest.statement) for t in examples)
-                    and not _advisory_calculation(latest, expected_segment_type))
+                    and not _advisory_calculation(latest, expected_segment_type)
+                    and not _semantic_draft_only(latest))
                 or expected_segment_type == "recommendation"
             ):
                 return None, "Illustrations need matching values in a labelled example."
@@ -555,6 +578,7 @@ class HonestyGate:
                     latest.category == ClaimCategory.COMPUTATION
                     and not _has_verified_computation(latest)
                     and not _advisory_calculation(latest, expected_segment_type)
+                    and not _semantic_draft_only(latest)
                 ):
                     return (
                         None,
@@ -1137,7 +1161,7 @@ class HonestyGate:
                                 text_out += "."
                             if answer_audit_complete is not None:
                                 source_refs = list(dict.fromkeys(
-                                    label for eid in member.evidence_ids
+                                    label for eid in _approved_evidence(member)
                                     if (e := evidence_by_id.get(eid)) is not None
                                     and (label := record_source(e, evidence_by_id)) is not None
                                 ))
@@ -1181,7 +1205,7 @@ class HonestyGate:
             for cid in working_ids:
                 claim = latest_by_id[cid]
                 citations = list(dict.fromkeys(
-                    evidence_by_id[eid].source_ref or eid for eid in claim.evidence_ids
+                    evidence_by_id[eid].source_ref or eid for eid in _approved_evidence(claim)
                     if eid in evidence_by_id and evidence_by_id[eid].verified_in_input
                     and evidence_by_id[eid].source_type in {"user_prompt", "external_retrieved"}
                 ))
@@ -1369,6 +1393,51 @@ class HonestyGate:
             verification=verification,
             gate_record=gate_record,
         )
+
+    @staticmethod
+    def present_draft(
+        outcome: HonestyGateResult, *, all_claims: list[Claim], verdicts: list[ReviewVerdict],
+        draft_notes: list[Claim], verified_text: str | None = None,
+    ) -> HonestyGateResult:
+        """Keep visible draft notes outside approved findings and their lineage."""
+        assert outcome.gate_record is not None
+        run_id = outcome.gate_record.run_id
+        present = {(c.claim_id, c.version): c for c in all_claims if c.run_id == run_id}
+        blocked = {
+            (v.claim_id, v.claim_version) for v in verdicts if v.run_id == run_id
+            and v.decision == ReviewDecision.REJECT
+        }
+        notes = []
+        for note in draft_notes:
+            key = note.claim_id, note.version
+            if (
+                key not in present or key in blocked
+                or note.claim_id in outcome.referenced_claim_ids
+                or present[key].statement != note.statement
+            ):
+                continue
+            reasons = [v.rationale for v in verdicts if v.run_id == run_id
+                       and (v.claim_id, v.claim_version) == key
+                       and v.decision != ReviewDecision.APPROVE]
+            notes.append({
+                "claim_id": note.claim_id,
+                "statement": note.statement,
+                "reason": reasons[-1] if reasons else "Independent verification did not finish.",
+            })
+        full = outcome.gate_record.release_mode == "full" and not notes
+        outcome.answer_status = "completed" if full else "completed_with_unverified"
+        outcome.unverified_statements = notes
+        if full and verified_text:
+            outcome.rendered_answer = outcome.conversational_answer = verified_text
+        if notes:
+            quote_lines = [
+                "> " + note["statement"].replace("\n", "\n> ")
+                + "\n\n_Not independently verified._" for note in notes
+            ]
+            appendix = "\n\n**Unverified draft excerpts**\n\n" + "\n\n".join(quote_lines)
+            outcome.rendered_answer += appendix
+            outcome.conversational_answer += appendix
+        return outcome
 
     async def persist_decision(self, gate_record: HonestyGateRecord) -> None:
         """Persist Honesty Gate decision and audit event."""

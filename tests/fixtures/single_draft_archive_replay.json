@@ -1,0 +1,52 @@
+[
+  {
+    "run": "museum_transfer-run_task-02",
+    "drafted_claims": [
+      "At 15:00 on Thursday, the closed Orion crate may be moved to the climate vault because the registrar recorded an inspection pass for its current Silver seal.",
+      "The Orion textile may not be opened in the climate vault now: opening requires two distinct current conservation-roster sign-offs and a stable humidity reading recorded after the current seal was fitted, and those conditions are not both met for Silver."
+    ]
+  },
+  {
+    "run": "grant_release_cutoff-run_task-02",
+    "drafted_claims": [
+      "No—the LA-31 revision 2 request cannot be released at close of business on 14 September because its calculated grant is greater than $2,000 and the required finance-officer approval is missing; the grant would fit within the Learning ceiling.",
+      "The eligible base for LA-31 revision 2 is $5,750: $5,450 training plus $460 manuals less the supplier-waived $160 of manuals; shipping and recoverable tax are excluded.",
+      "The applicable grant percentage is 40%, and the grant is rounded down to whole dollars.",
+      "Applying the 40% rate and rounding down, the grant on the $5,750 eligible base is $2,300.",
+      "The current Learning ceiling headroom before this request is $2,350; after a $2,300 grant, $50 would remain, so the grant fits within the ceiling.",
+      "Erin’s 09:25 signature is the only valid approval currently on LA-31 revision 2: Erin is the program officer and signed the current revision.",
+      "Pax has not yet approved LA-31 revision 2: Pax signed LA-13 revision 2, while the LA-31 entry recorded at noon is explicitly an unsigned draft.",
+      "Niall’s LA-31 revision 2 signature does not satisfy the required finance approval because Niall is authorized for Facilities only, while finance authorizations are program-specific.",
+      "The exact next action is for Pax to sign an approval naming LA-31 revision 2; once that valid finance approval is recorded alongside Erin’s approval, release the $2,300 grant, which is within the Learning ceiling.",
+      "The signatures by Erin and Pax on revision 1 are superseded because revision 2 replaces revision 1 and a revised invoice invalidates its earlier approvals.",
+      "The supplier’s signed $160 manuals waiver applies to revision 2 without creating a new invoice revision, but the proposed full waiver must not be deducted because it is unsigned.",
+      "The dashboard’s “paid” label beside revision 1 is misleading: it is not a disbursement entry, and the ledger says no transfer has been sent for either LA-31 revision.",
+      "The $1,800 Facilities ledger figure is not the applicable ceiling for this request; the relevant remaining ceiling is $2,350 for Learning."
+    ]
+  },
+  {
+    "run": "calibration_handoff-run_task-01",
+    "drafted_claims": [
+      "No. At 16:00 UTC on 17 July 2027, the field team may not start the K-12 East reference-load measurement because the calibration is valid but the required two-person signed release is not complete.",
+      "The applicable calibration is K-12’s 15 July recalibration effective at 16:40 UTC, with a corrected K-12 error of 24 mV; the correction changes neither its effective time nor its serial number.",
+      "Adding the 48-hour validity period to the 15 July 16:40 UTC effective time gives an exclusive expiry of 17 July 16:40 UTC.",
+      "The requested 17 July 16:00 UTC cutoff is 40 minutes before the exclusive expiry, so the calibration remains valid at the cutoff.",
+      "Converting the corrected 24 mV error using 1 V = 1000 mV gives 0.024 V.",
+      "The permitted maximum absolute error is 0.025 V inclusive, so the converted 0.024 V error is within the limit.",
+      "The release requires signatures from two distinct authorized people; authorization is assessed when each signature is made, and unsigned amendments or signatures do not count.",
+      "I count Sima’s 17:05 UTC signature for the new calibration as one qualifying signature: Sima was authorized throughout, and the signature followed the recalibration.",
+      "Ruth and Sima’s earlier release signatures no longer count because the recalibration canceled all previous release signatures for K-12.",
+      "Leon’s 17:20 UTC East reference-load signature does not count: Leon’s East delegation began at 17:30 UTC and had no retroactive provision.",
+      "Jules’s 17:45 UTC East reference-load signature does not count because Jules’s signed delegation covered West reference-load tests only.",
+      "Ruth’s 17 July release draft does not count because it was unsigned.",
+      "The K-12 register’s 28 mV entry is not the K-12 error: the signed correction identifies it as the tolerance-check instrument’s reading and corrects the K-12 error to 24 mV.",
+      "The dashboard’s 11 mV reading and Ready label concern serial K-21, not the requested K-12, and cannot establish K-12’s calibration or release status.",
+      "The unsigned amendment purporting to backdate Leon’s authorization to 17:00 UTC was withdrawn, so it does not make Leon’s 17:20 signature valid.",
+      "Only Sima currently counts toward the two-person release; before measurement starts, one additional release signature must be obtained from a distinct person authorized for the East reference-load test, such as Ruth, who was authorized throughout."
+    ]
+  },
+  {
+    "run": "archived_calibration_baseline",
+    "released_draft": "No. At 16:00 UTC on 17 July 2027, the team may not start the requested East reference-load test on serial K-12.\n\n**Valid calibration and time check:** The applicable calibration is K-12’s recalibration at 16:40 UTC on 15 July. The earlier calibration was superseded. Under the policy, validity ends exactly 48 hours after the effective calibration time, exclusive of that endpoint, so this calibration’s endpoint is 16:40 UTC on 17 July. The cutoff is 2,840 minutes (47 hours 20 minutes) after recalibration, leaving 40 minutes before the endpoint. The calibration is therefore valid at 16:00. [doc_1; doc_2]\n\n**Error-unit check:** The signed correction says the 28 mV register entry was the tolerance-check instrument’s reading, not K-12’s error; K-12’s corrected error is 24 mV. Converting 24 mV using 1 V = 1,000 mV gives 0.024 V. Its absolute error is below the policy’s inclusive 0.025 V maximum. The correction does not change the effective time or serial number. [doc_1; doc_2; doc_3]\n\n**Signatures required and counted at the cutoff:** The policy requires signed release by two distinct authorized people. At 16:00, zero qualifying signatures for the applicable calibration had been completed: Ruth’s 15:30 entry was an unsigned draft; the release signatures from the earlier calibration were canceled by recalibration; and Sima’s 17:05 signature, Leon’s 17:20 signature, and Jules’s 17:45 signature were all after the cutoff. The record describes Sima as signing for the new calibration, but does not expressly identify that as a release signature; in any event, it cannot count at 16:00. [doc_1; doc_2]\n\n**Conflicting records:** The signed correction resolves the apparent 28 mV conflict: 28 mV was the tolerance-check instrument reading, and the corrected K-12 error is 24 mV. The dashboard’s 11 mV and “Ready” status concern K-21, not K-12. Leon’s East delegation began at 17:30, after his 17:20 signature, and had no retroactive provision; the unsigned backdating amendment was withdrawn and does not count. Jules’s signed delegation covers West reference-load tests only, not the requested East test. [doc_1; doc_2; doc_3]\n\n**Minimum changes before starting:** At the stated cutoff, obtain signed releases from two distinct people authorized for the East reference-load test; Ruth and Sima are examples because they were authorized throughout. No new calibration is needed for a start before 16:40 UTC on 17 July. At or after that exclusive validity endpoint, a new valid calibration is also required. [doc_1; doc_3]"
+  }
+]
