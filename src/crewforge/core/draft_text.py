@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
 
@@ -171,3 +172,216 @@ def disproved_date_order(text: str, prompt: str, records: list[str]) -> str | No
         if all(not (date < deadline if before else date > deadline) for date in left):
             return "The calendar dates and times disprove the stated ordering."
     return None
+
+
+
+@dataclass(frozen=True)
+class DraftSpan:
+    start: int
+    end: int
+    text: str
+    refs: tuple[str, ...]
+
+
+_BLOCK_BREAK = re.compile(r"\n[ \t]*\n|\n(?=[ \t]*(?:[-*•]|\d+[.)])\s)")
+_BLOCK_MARKER = re.compile(r"[ \t]*(?:[-*•]|\d+[.)])\s+")
+_ANNOTATION_ONLY = re.compile(r"(?:[\[\]()*,;\s]|(?:doc|up)_\d+)+", re.I)
+_ASK = re.compile(
+    r"\b(?:decide|tell|state|show|explain|identify|determine|give|list|compare|calculate|"
+    r"describe|recommend|specify|report|check|reconcile|assess|summarize|provide|solve|"
+    r"write|estimate|evaluate|work out|find|verify)\b", re.I,
+)
+_SOURCE_INSTRUCTION = re.compile(
+    r"^(?:only\s+)?(?:use|consult|rely on|cite|reference|ground|based on|answer using)\b"
+    r".*\b(?:records?|sources?|policy|register|documents?|citations?|evidence|amendments?)\b",
+    re.I,
+)
+_FORMAT_INSTRUCTION = re.compile(
+    r"^(?:please\s+)?(?:format|use|respond|answer|write|return|keep)\b.*\b"
+    r"(?:bullet points|markdown|json|table format|words or fewer|short|concise|one paragraph)\b",
+    re.I,
+)
+_LEADING_SUBJECT = re.compile(
+    r"^(?:\*\*[^\n]+?\*\*\s*)?((?:The|This|That|A|An)\s+[\w’-]+"
+    r"(?:\s+[\w’-]+){0,4}|[A-Z][a-z]+(?:[’']s)?)(?=\s+(?:is|are|was|were|has|have|"
+    r"may|can|must|does|did|signed|approved|remains|requires|belongs|covers|runs|supersedes|overrides|cancels|leaves|ends|applies)\b)",
+)
+_LEADING_REFERENCE = re.compile(r"^(It|Its)\b")
+_SAME_OBJECT_PREDICATE = re.compile(
+    r"\s+(?:(?:may|must|can|should|will)\s+(?:stay|remain)|remains?|stays?)\b",
+)
+_PERSON_WORD = re.compile(r"\b(he|him|his|she|her|hers)\b", re.I)
+_FREQUENCY = re.compile(r"\b(?:usually|typically|commonly|most often|normally|on average)\b", re.I)
+_WORLD_TOPIC = re.compile(
+    r"\b(?:airports?|arrivals?|departures?|routes?|flights?|schedules?|"
+    r"markets?|prices?|costs?|fares?|rates?|averages?|values?|temperatures?)\b", re.I,
+)
+
+
+def draft_spans(text: str) -> list[DraftSpan]:
+    """Index editable prose without altering layout or copying a citation to another block."""
+    result = []
+    edges = [0, *(m.end() for m in _BLOCK_BREAK.finditer(text)), len(text)]
+    for left, right in zip(edges, edges[1:], strict=False):
+        raw = text[left:right].rstrip()
+        raw = raw.removesuffix("\n")
+        leading = len(raw) - len(raw.lstrip())
+        left += leading
+        raw = raw.lstrip()
+        bullet = _BLOCK_MARKER.match(raw)
+        if bullet:
+            left += bullet.end()
+            raw = raw[bullet.end():]
+        refs = tuple(dict.fromkeys(ref.casefold() for ref in _SOURCE.findall(
+            " ".join(_CITATION.findall(raw)),
+        )))
+        start = 0
+        chunks = list(_SENTENCE.finditer(raw))
+        for stop, after in [*((m.start(), m.end()) for m in chunks), (len(raw), len(raw))]:
+            original = raw[start:stop].rstrip()
+            prose = _CITATION.sub("", original).strip()
+            prose = re.sub(r"\s+([.,;:!?])", r"\1", prose)
+            if (
+                prose and not _ANNOTATION_ONLY.fullmatch(prose)
+                and not re.fullmatch(r"(?:#+\s+.+|\*\*[^*]+\*\*)", prose)
+            ):
+                result.append(DraftSpan(left + start, left + start + len(original), prose, refs))
+            start = after
+    return result
+
+
+def explicit_request_items(prompt: str) -> list[str]:
+    """Collect questions and explicit requests, leaving context and format in the prompt."""
+    requests = []
+    for sentence, _ in split_draft(prompt):
+        sentence = re.sub(r"^please\s+", "", sentence, flags=re.I)
+        if (
+            (_SOURCE_INSTRUCTION.search(sentence) or _FORMAT_INSTRUCTION.search(sentence))
+            and "?" not in sentence and len(_SUBQUESTION.split(sentence)) == 1
+        ):
+            continue
+        parts = _SUBQUESTION.split(sentence)
+        for part in parts:
+            if _SOURCE_INSTRUCTION.search(part) or _FORMAT_INSTRUCTION.search(part):
+                continue
+            preamble = re.match(r"^(?:at |by |given |for ).+?,\s+", part, re.I)
+            command = _ASK.match(part[preamble.end():] if preamble else part)
+            addressed = re.search(
+                r"\b(?:can|could|would) you\b|\bI (?:want|need) you to\b", part, re.I,
+            )
+            if part.endswith("?") or addressed or command:
+                requests.append(part.strip())
+    return list(dict.fromkeys(requests))
+
+
+def make_self_contained(text: str, previous: str, records: str) -> str:
+    """Resolve only an immediate antecedent with a plausible explicit subject."""
+    match = _LEADING_REFERENCE.match(text)
+    subject = _LEADING_SUBJECT.match(previous)
+    if match and subject and (
+        match[1] == "Its" or _SAME_OBJECT_PREDICATE.match(text[match.end():])
+    ):
+        name = subject[1]
+        if match[1] == "Its":
+            name = name.rstrip("'’") + ("’" if name.endswith("s") else "’s")
+        text = name + text[match.end():]
+    if records and _PERSON_WORD.search(text):
+        lead = _LEADING_SUBJECT.match(text)
+        first_pronoun = _PERSON_WORD.search(text)
+        assert first_pronoun is not None
+        prior = text[:first_pronoun.start()]
+        explicit_owner = re.match(r"^([A-Z][a-z]+)[’']s\b", text)
+        candidates = {
+            word for word in re.findall(r"\b[A-Z][a-z]+\b", prior)
+            if re.search(rf"\b{re.escape(word)}\b", records)
+            and word.casefold() not in {"the", "a", "an", "not", "because", "only", "his", "her"}
+        }
+        if explicit_owner and re.search(rf"\b{re.escape(explicit_owner[1])}\b", records):
+            candidates = {explicit_owner[1]}
+        if not candidates and lead and " " not in lead[1]:
+            candidates.add(lead[1].removesuffix("’s").removesuffix("'s"))
+        if len(candidates) == 1:
+            person = next(iter(candidates))
+            def pronoun(m):
+                word = m[0].casefold()
+                possessive = word in {"his", "hers"} or (
+                    word == "her" and re.match(r"\s+(?:\d|[A-Za-z])", text[m.end():])
+                )
+                return person + ("’s" if possessive else "")
+
+            text = _PERSON_WORD.sub(pronoun, text)
+    return text
+
+
+def external_frequency_claim(text: str, context: str) -> bool:
+    """Identify unsourced empirical frequency assertions for affirmative confirmation."""
+    itinerary = re.search(r"\b[A-Z]{3}\s+(?:or|and|/)\s+[A-Z]{3}\b", text)
+    return bool(_FREQUENCY.search(text) and (_WORLD_TOPIC.search(text) or itinerary)
+                and text.strip().casefold() not in context.casefold())
+
+
+def disproved_principal_value(text: str) -> str | None:
+    """Catch an unqualified square check that admits the negative root."""
+    if not re.search(r"\bsquare root\b", text, re.I):
+        return None
+    if re.search(r"\b(?:positive|nonnegative|non-negative)\s+(?:root|estimate|value|[a-z])\b"
+                 r"|\b[a-z]\s*(?:≥|>=|>)\s*0", text, re.I):
+        return None
+    if re.search(r"\b(?:is|equals|approximates)\b.{0,50}\bsquare root\b.{0,45}"
+                 r"\b(?:if|when|whenever)\b.{0,85}"
+                 r"(?:squared|multiplied by itself|\^2|²|\*\s*[a-z])", text, re.I):
+        return "The square check admits a negative value, which is not the principal square root."
+    return None
+
+
+def edit_draft(text: str, spans: list[DraftSpan], replacements: dict[int, str],
+               extensions: list[str]) -> str:
+    """Apply only named edits and preserve the surrounding original Markdown."""
+    for index, span in reversed(list(enumerate(spans))):
+        if index not in replacements:
+            continue
+        replacement = replacements[index]
+        start = span.start
+        if not replacement:
+            line_start = text.rfind("\n", 0, span.start) + 1
+            if _BLOCK_MARKER.fullmatch(text[line_start:span.start]):
+                start = line_start
+        text = text[:start] + replacement + text[span.end:]
+    extra = "\n\n".join(extensions)
+    return "\n\n".join(part for part in (text.strip(), extra) if part)
+
+
+@dataclass(frozen=True)
+class ReleaseDecision:
+    text: str | None
+    disposition: str
+
+
+def affirmative_decision(
+    original: str, *, repaired: str | None = None, rewrite: str | None = None,
+    objection: str | None = None, hard_block: bool = False,
+    complete_without: bool = False, needs_confirmation: bool = False, confirmed: bool = False,
+) -> ReleaseDecision:
+    """A missing verdict is distinct from an affirmative objection."""
+    if repaired is not None:
+        return ReleaseDecision(repaired, "repaired")
+    if hard_block:
+        return ReleaseDecision("", "removed")
+    if needs_confirmation and not confirmed:
+        source = rewrite or original
+        shortened = re.sub(
+            r"\s*\(([^()]+)\)",
+            lambda match: "" if external_frequency_claim(match[1], "") else match[0],
+            source,
+        )
+        if shortened != source and not external_frequency_claim(shortened, ""):
+            return ReleaseDecision(shortened, "rewritten")
+        return ReleaseDecision("", "removed")
+    if objection:
+        if complete_without:
+            return ReleaseDecision("", "removed")
+        return ReleaseDecision(
+            f"{rewrite or original} **[Could not be independently verified.]**",
+            "marked_unverified",
+        )
+    return ReleaseDecision(rewrite, "rewritten" if rewrite else "unchanged")

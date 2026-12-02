@@ -559,8 +559,11 @@ class NetworkRunner:
                     run_id=resolved_run_id, mode="network", prompt=cleaned_prompt,
                     provider=self._provider.provider_name, model=self._provider.model_name,
                     returned_model=models[-1] if models else None,
-                    status=(RunStatus.COMPLETED if gate.gate_record.release_mode == "full"
-                            else RunStatus.PARTIAL),
+                    status=(RunStatus.COMPLETED if (
+                        gate.gate_record.release_mode == "full"
+                        or (self._settings.draft_verify_strategy == "affirmative_draft"
+                            and gate.answer_status == "completed")
+                    ) else RunStatus.PARTIAL),
                     answer=gate.rendered_answer, conversational_answer=gate.conversational_answer,
                     answer_status=gate.answer_status,
                     unverified_statements=gate.unverified_statements,

@@ -171,6 +171,7 @@ class HonestyGate:
         answer_audit_complete: bool | None = None,
         allow_advisory_calculations: bool = False,
         allow_semantic_draft_review: bool = False,
+        draft_joint_coverage: dict[str, list[ClaimVersionRef]] | None = None,
     ) -> HonestyGateResult:
         """Audit structured synthesis against persisted claims, tools, and verdicts."""
         all_claims = [c for c in all_claims if c.run_id == run_id]
@@ -378,6 +379,26 @@ class HonestyGate:
                 allowed_numbers.update(extract_numbers_from_text(claim.statement))
 
         covered_by_review = reviewed_deliverables(plan, all_claims, verdicts)
+        deliverable_ids = {d.deliverable_id for d in plan.deliverables}
+        for item, refs in (draft_joint_coverage or {}).items():
+            if item not in deliverable_ids or not refs:
+                continue
+            related = {}
+            for ref in refs:
+                claim = latest_by_id.get(ref.claim_id)
+                reviews = verdicts_by_key.get((ref.claim_id, ref.claim_version), [])
+                if not (
+                    claim and claim.version == ref.claim_version
+                    and claim.status == ClaimStatus.SUPPORTED and reviews
+                    and all(v.decision == ReviewDecision.APPROVE
+                            and v.reviewer_id != claim.author_agent_id for v in reviews)
+                ):
+                    break
+                related[claim.claim_id] = claim
+            else:
+                for claim in covered_by_review.get(item, []):
+                    related[claim.claim_id] = claim
+                covered_by_review[item] = list(related.values())
         qualified_claims = {
             (claim.claim_id, claim.version)
             for item in plan.deliverables
@@ -1437,6 +1458,42 @@ class HonestyGate:
             appendix = "\n\n**Unverified draft excerpts**\n\n" + "\n\n".join(quote_lines)
             outcome.rendered_answer += appendix
             outcome.conversational_answer += appendix
+        return outcome
+
+    @staticmethod
+    def present_affirmative_draft(
+        outcome: HonestyGateResult, *, answer: str, notes: list[dict[str, str]],
+        missing_quotes: set[str],
+    ) -> HonestyGateResult:
+        """Present the edited draft without granting independent-verification lineage."""
+        text = answer or "I could not release a draft claim without a known objection."
+        outcome.rendered_answer = outcome.conversational_answer = text
+        outcome.unverified_statements = notes
+        outcome.answer_status = "completed_with_unverified" if notes else "completed"
+        if missing_quotes:
+            summary = outcome.verification
+            statuses = [
+                item.model_copy(update={
+                    "status": "missing", "verified_deliverable_refs": [], "linked_claim_refs": [],
+                    "rationale": "No independently confirmed quote set survives in the release.",
+                }) if item.requirement_id in missing_quotes and item.status == "answered" else item
+                for item in summary.requirement_statuses
+            ]
+            answered = sum(item.status == "answered" for item in statuses)
+            partial = sum(item.status == "partially_answered" for item in statuses)
+            outcome.verification = summary.model_copy(update={
+                "answer_complete": False, "requirement_statuses": statuses,
+                "requirements_answered": answered,
+                "requirements_partial": partial,
+                "requirements_missing": sum(item.status == "missing" for item in statuses),
+                "requirement_coverage": (answered + 0.5 * partial) / max(1, len(statuses)),
+            })
+            if outcome.gate_record:
+                outcome.gate_record = outcome.gate_record.model_copy(update={
+                    "verification_summary": outcome.verification,
+                    "release_mode": "partial" if outcome.gate_record.release_mode == "full"
+                    else outcome.gate_record.release_mode,
+                })
         return outcome
 
     async def persist_decision(self, gate_record: HonestyGateRecord) -> None:

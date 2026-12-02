@@ -270,7 +270,10 @@ async def test_public_result_and_trace_provenance_remain_backward_compatible(tmp
         return {"changes": []}
 
     db_path = tmp_path / "jobs.sqlite"
-    settings = CrewForgeSettings(_env_file=None, db_path=db_path, enable_draft_verify=True)
+    settings = CrewForgeSettings(
+        _env_file=None, db_path=db_path, enable_draft_verify=True,
+        draft_verify_strategy="single_draft",
+    )
     manager = PublicJobManager(
         settings=settings, db_path=db_path, budget_db_path=tmp_path / "budget.sqlite",
         provider_factory=lambda _: FakeProvider(handler=handler),

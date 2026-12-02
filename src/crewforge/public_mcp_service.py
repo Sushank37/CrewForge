@@ -1262,7 +1262,8 @@ class PublicJobManager:
                     key: ev.payload[key] for key in (
                         "draft_source", "claims", "claim_indices", "verdicts",
                         "changes", "changed", "removed",
-                        "unverified", "round",
+                        "unverified", "not_independently_verified", "joint_coverage",
+                        "additions", "round",
                     ) if key in ev.payload
                 }} if ev.event_type in {
                     "draft_answer_written", "draft_extracted_deterministically",
