@@ -1,15 +1,25 @@
 """Offline regressions for the selectable draft-first path."""
 
 import json
+from pathlib import Path
 
 import pytest
 
 from crewforge.config import CrewForgeSettings
 from crewforge.core.budget import BudgetManager
-from crewforge.core.draft_verify import DraftExtraction, DraftOutput, DraftRepair, DraftReview
+from crewforge.core.draft_verify import (
+    DraftAtom,
+    DraftExtraction,
+    DraftOutput,
+    DraftRepair,
+    DraftReview,
+    DraftVerifyPipeline,
+)
+from crewforge.core.executor import ModelExecutor
+from crewforge.core.ledger import ClaimLedger
 from crewforge.core.orchestrator import NetworkRunner
 from crewforge.core.retrieval import ReferenceDocument
-from crewforge.providers.base import ProviderResponseError
+from crewforge.providers.base import ProviderError, ProviderResponseError, ProviderTimeoutError
 from crewforge.storage.database import Database
 from tests.fake_provider import FakeProvider
 
@@ -49,9 +59,12 @@ async def test_draft_verifies_example_and_repairs_missing_quote_only(tmp_path):
         if schema is DraftExtraction:
             claims = []
             if rule in context["sections"][0]:
-                claims.append({"text": rule, "claim_class": "general_knowledge"})
+                claims.append({"text": rule, "claim_class": "record_grounded",
+                               "passages": [0, 19], "quote": "An irrelevant quote."})
             text = good if good in context["sections"][0] else wrong
-            claims.append({"text": text, "claim_class": "computed", "computation": {
+            claims.append({"text": text, "claim_class": "record_grounded",
+                           "passages": [0, 19], "quote": "An irrelevant quote.",
+                           "computation": {
                 "expression": "avg(guess,n/guess)",
                 "variable_bindings": [
                     {"name": "guess", "value": 2, "provenance_ref": "illustrative"},
@@ -61,22 +74,31 @@ async def test_draft_verifies_example_and_repairs_missing_quote_only(tmp_path):
             }})
             return {"claims": claims}
         if schema is DraftReview:
-            claim, = context["claims"]
             assert "sections" not in context and "answer" not in context
-            seen.append(claim["text"])
-            return {"checks": [approval(1, claim["text"],
-                                       "deliv_1" if claim["text"] == rule else "deliv_2")]}
+            for claim in context["claims"]:
+                assert claim["passages"] == [] and claim["quote"] is None
+                seen.append(claim["text"])
+                if claim["text"] == wrong:
+                    assert "arithmetic" in claim["checker_diagnostic"]
+            return {"checks": [
+                approval(c["index"], c["text"], "deliv_1" if c["text"] == rule else "deliv_2")
+                for c in context["claims"]
+            ]}
         assert schema is DraftRepair
-        failed, = context["failed_claims"]
-        assert "arithmetic" in failed["reason"]
+        assert not context["failed_claims"]
         assert "deliv_2" in context["open_requirements"] and rule not in prompt
-        return {"changes": [{"replaces": failed["id"], "text": good}]}
+        assert wrong not in prompt
+        return {"changes": [{"replaces": None, "text": good}]}
 
     result, trace = await run_case(tmp_path, handler, "Explain Newton's method with an example.")
     assert result.verification is not None, result.error
     assert result.status.value == "completed"
     assert rule in result.answer and good in result.answer and wrong not in result.answer
-    assert seen == [rule, good]
+    assert seen == [rule, wrong, good]
+    assert any(e.event_type == "draft_checker_fault" for e in trace.events)
+    summary = next(e.payload for e in trace.events if e.event_type == "draft_verify_summary")
+    assert summary["claims_by_class"] == {"general_knowledge": 1, "computed": 2}
+    assert summary["repair_loops"] == 1 and summary["reviewer_verdicts"] == {"supported": 3}
     assert [r.computed_result for r in trace.tool_executions] == ["3.25", "3.25"]
     assert result.usage.model_calls == 6
 
@@ -153,8 +175,10 @@ async def test_draft_rejects_live_fare_and_missing_quote(tmp_path):
                 {"text": good, "claim_class": "general_knowledge"},
             ]}
         if schema is DraftReview:
-            assert [c["text"] for c in json.loads(prompt)["claims"]] == [good]
-            return {"checks": [approval(1, "This coverage text is absent from the draft.")]}
+            claims = json.loads(prompt)["claims"]
+            assert [c["text"] for c in claims] == [good, bad]
+            return {"checks": [approval(1, "This coverage text is absent from the draft."),
+                               approval(2, bad)]}
         assert schema is DraftRepair
         assert json.loads(prompt)["open_requirements"] == {"deliv_1": "Explain availability"}
         return {"changes": []}
@@ -206,3 +230,79 @@ def test_extraction_anchors_full_assertions():
     assert _draft_offset("The example is 3.25 exactly.", "The example is 3.") == -1
     draft = "A condition applies. A separate fact follows."
     assert _draft_offset(draft, "A separate fact follows.") > 0
+
+
+@pytest.mark.asyncio
+async def test_replay_all_recorded_paid_extractor_and_repair_artifacts(tmp_path):
+    path = Path(__file__).parent / "fixtures" / "draft_verify_sqrt_replay.json"
+    archived = json.loads(path.read_text())
+    settings = CrewForgeSettings(_env_file=None, db_path=tmp_path / "replay.sqlite")
+    db = Database(settings.db_path)
+    retained = repairs = 0
+    try:
+        await db.initialize()
+        await db.create_run("replay", "network", "Explain square-root calculation.",
+                            settings.to_run_config())
+        pipeline = DraftVerifyPipeline(
+            executor=ModelExecutor(provider=FakeProvider(), database=db, settings=settings,
+                                   budget_manager=BudgetManager(db, settings)),
+            database=db, ledger=ClaimLedger(db),
+        )
+        for run in archived["runs"]:
+            assert DraftOutput.model_validate({"answer": run["draft"]}).answer == run["draft"]
+            for patches in run["repair_proposals"]:
+                output = DraftRepair.model_validate({"changes": patches})
+                assert [p.model_dump() for p in output.changes] == patches
+                repairs += 1
+            for batch in run["extractions"]:
+                assert batch["proposed_count"] >= len(batch["retained"])
+                for row in batch["retained"]:
+                    assert row["historical_failure"] == "A numbered passage does not exist."
+                    atom = DraftAtom.model_validate({
+                        **row, "passages": [0, 27], "quote": "Unavailable historical citation.",
+                    })
+                    result = await pipeline._check(
+                        "replay", "lead", None, "", atom, [], (retained, 0, 0), row["text"],
+                    )
+                    assert result.failure != row["historical_failure"]
+                    assert result.atom.passages == [] and result.atom.quote is None
+                    assert result.atom.claim_class != "record_grounded"
+                    retained += 1
+    finally:
+        await db.close()
+    assert (retained, repairs) == (97, 7)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [429, 500, 502, 503, 504, None])
+async def test_every_draft_stage_retries_transient_errors_once(tmp_path, status):
+    claim = "The original statement is verified."
+    add = "A second verified proposition fills the gap."
+    attempts = {}
+
+    def handler(prompt, schema):
+        ctx = json.loads(prompt)
+        key = (schema, tuple(ctx.get("sections", [])), len(ctx.get("claims", [])))
+        attempts[key] = attempts.get(key, 0) + 1
+        if attempts[key] == 1:
+            if status is None:
+                return ProviderTimeoutError("Timed out.", provider="fake", model="m")
+            return ProviderError("Transient HTTP response.", code="api_error", status_code=status,
+                                 provider="fake", model="m")
+        if schema is DraftOutput:
+            return {"answer": claim, "requirements": ["Give the claim", "Fill the gap"]}
+        if schema is DraftExtraction:
+            return {"claims": [{"text": ctx["sections"][0], "claim_class": "general_knowledge"}]}
+        if schema is DraftRepair:
+            return {"changes": [{"text": add}]}
+        assert schema is DraftReview
+        text = ctx["claims"][0]["text"]
+        return {"checks": [approval(1, text, "deliv_1" if text == claim else "deliv_2")]}
+
+    result, trace = await run_case(tmp_path, handler, "Give both verified results.")
+    retries = [e.payload["operation"] for e in trace.events
+               if e.event_type == "draft_transient_retry"]
+    assert {"draft_answer", "draft_extract", "draft_review", "draft_repair"} <= set(retries)
+    assert result.usage.model_calls <= 16
+    assert result.status.value == "completed"
+    assert claim in result.answer and add in result.answer

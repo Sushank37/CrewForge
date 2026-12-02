@@ -82,6 +82,7 @@ class ModelExecutor:
         timeout_seconds: float | None = None,
         reserve_calls_after: int = 0,
         expand_truncated_output: bool = True,
+        retry_transient_once: bool = False,
         reserve_calls_on_recovery: int = 0,
         run_deadline_monotonic: float | None = None,
     ) -> StructuredGenerationResult[T]:
@@ -89,14 +90,14 @@ class ModelExecutor:
         prompt = with_conversation_context(prompt)
         requested_out = max_output_tokens or self._settings.output_limit_for_operation(operation)
         bounded_out = min(requested_out, self._settings.max_output_tokens)
-        max_retries = self._settings.max_retries
+        max_retries = 1 if retry_transient_once else self._settings.max_retries
 
         attempt_index = 0
         transport_retries = 0
         output_expansions = 0
         while True:
             reserved_calls = reserve_calls_after + (
-                reserve_calls_on_recovery if output_expansions else 0
+                reserve_calls_on_recovery if output_expansions or transport_retries else 0
             )
             if reserved_calls:
                 usage = await self._db.get_budget_summary(run_id)
@@ -329,7 +330,11 @@ class ModelExecutor:
                         )
                     attempt_index += 1
                     continue
-                if not err.retryable or transport_retries >= max_retries:
+                transient = (
+                    err.status_code in {429, 500, 502, 503, 504} or err.code == "timeout"
+                    if retry_transient_once else err.retryable
+                )
+                if not transient or transport_retries >= max_retries:
                     raise
                 transport_retries += 1
 
@@ -360,6 +365,12 @@ class ModelExecutor:
                 if acquired:
                     self._semaphore.release()
 
+            if retry_transient_once:
+                await self._db.append_event(ExecutionEvent(
+                    run_id=run_id, actor=actor, event_type="draft_transient_retry",
+                    message="One budgeted retry scheduled for a transient provider failure.",
+                    payload={"operation": operation, "next_attempt": attempt_index + 2},
+                ))
             attempt_index += 1
             delay = self._base_backoff_seconds * (2 ** (attempt_index - 1))
             if run_deadline_monotonic is not None:

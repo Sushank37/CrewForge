@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections import Counter
 from dataclasses import dataclass, replace
 from typing import Literal
 
@@ -77,6 +78,18 @@ class DraftAtom(BaseModel):
     computation: ArithmeticRequest | None = None
 
 
+    def for_sources(self, *, has_records: bool) -> DraftAtom:
+        """Remove inapplicable citation fields from a source-free answer."""
+        if has_records:
+            return self
+        category = self.claim_class
+        if category == "record_grounded":
+            category = "computed" if self.computation or self.text.casefold().startswith(
+                "example:"
+            ) else "general_knowledge"
+        return self.model_copy(update={"passages": [], "quote": None, "claim_class": category})
+
+
 class DraftExtraction(BaseModel):
     claims: list[DraftAtom] = Field(default_factory=list, max_length=40)
 
@@ -143,6 +156,7 @@ class CheckedAtom:
     source: str
     failure: str | None = None
     covered: tuple[str, ...] = ()
+    checker_fault: bool = False
 
 
 _LIVE_REQUEST = re.compile(r"\b(?:tomorrow|today|currently|latest|live|right now)\b", re.I)
@@ -206,7 +220,7 @@ class DraftVerifyPipeline:
                     run_id=run_id, actor=actor, operation=operation,
                     prompt=json.dumps(context, ensure_ascii=False), response_model=schema,
                     system_prompt=instruction, reserve_calls_after=reserve,
-                    reserve_calls_on_recovery=later_chunks,
+                    reserve_calls_on_recovery=later_chunks, retry_transient_once=True,
                     run_deadline_monotonic=deadline,
                 )
             except (BudgetError, ProviderError, RunDeadlineExceededError) as error:
@@ -258,6 +272,10 @@ class DraftVerifyPipeline:
         await event("draft_answer_written", DRAFTER, "Draft authored for independent checks.",
                     draft=draft.answer if draft else None, requirements=targets)
         active: list[CheckedAtom] = []
+        classes: Counter[str] = Counter()
+        deterministic_failures: Counter[str] = Counter()
+        reviewer_counts: Counter[str] = Counter()
+        repair_loops = 0
 
         async def extract(sections: list[tuple[int, str]], generation: int) -> list[CheckedAtom]:
             if not sections:
@@ -267,7 +285,9 @@ class DraftVerifyPipeline:
                 "draft_extract", EXTRACTOR, DraftExtraction,
                 "Extract atomic claims by copying each proposition verbatim from the supplied "
                 "draft sections. Keep meaningful conditions and negations. Map records to exact "
-                "passage indices and include a verbatim quote from one cited passage. Mark all "
+                "passage indices and include a verbatim quote from one cited passage. "
+                "With no records use [] for passages and null for quote. For any claim without "
+                "calculation return null for computation. "
                 "Mark unsupplied time-sensitive details as live_data. Classify each numerical "
                 "calculation as computed with an ArithmeticRequest. Match named variables to "
                 "sources. For chosen example values use provenance_ref='illustrative'. Bind every "
@@ -296,21 +316,42 @@ class DraftVerifyPipeline:
                     (anchor, generation, offset), source,
                 )
                 output.append(checked)
+            failures = Counter(atom.failure for atom in output if atom.failure)
+            deterministic_failures.update(failures)
+            classes.update(atom.atom.claim_class for atom in output)
+            common_faults = {reason for reason, count in failures.items()
+                             if count * 2 >= len(output)}
+            faulted = [atom for atom in output if atom.failure in common_faults]
+            if faulted:
+                for atom in faulted:
+                    atom.checker_fault = True
+                await event(
+                    "draft_checker_fault", EXTRACTOR,
+                    "Repeated deterministic failure sent to independent diagnostic review.",
+                    generation=generation, reasons={reason: failures[reason]
+                                                    for reason in sorted(common_faults)},
+                    claims=[atom.claim.claim_id for atom in faulted],
+                )
             await event("draft_claims_extracted", EXTRACTOR, "Checked extracted propositions.",
                         proposed=len(result.parsed.claims), checked=len(output),
+                        raw_output=result.raw_text,
                         claims=[{"id": a.claim.claim_id, "class": a.atom.claim_class,
                                  "failure": a.failure, "text": a.claim.statement}
                                 for a in output])
             return output
 
         async def verify(atoms: list[CheckedAtom]) -> None:
-            ready = [atom for atom in sorted(atoms, key=lambda a: a.position) if not atom.failure]
+            ready = [
+                atom for atom in sorted(atoms, key=lambda a: (bool(a.failure), a.position))
+                if not atom.failure or atom.checker_fault
+            ]
             for start in range(0, len(ready), 10):
                 chunk = ready[start:start + 10]
                 indexed = dict(enumerate(chunk, 1))
                 later = (len(ready) - start - len(chunk) + 9) // 10
                 claims = [{"index": i, "text": a.claim.statement, "class": a.atom.claim_class,
-                           "passages": a.atom.passages, "quote": a.atom.quote}
+                           "passages": a.atom.passages, "quote": a.atom.quote,
+                           "checker_diagnostic": a.failure if a.checker_fault else None}
                           for i, a in indexed.items()]
 
                 async def review(selected, operation, claims=claims, later=later, indexed=indexed):
@@ -322,7 +363,9 @@ class DraftVerifyPipeline:
                         "Established general knowledge may be verified without records. For each "
                         "requirement this proposition explicitly answers, return its ID and a "
                         "verbatim quote from the proposition, including the actor when requested. "
-                        "Do not credit incomplete or implied answers. Return one check per index.",
+                        "Do not credit incomplete or implied answers. Return one check per index. "
+                        "Assess the checker diagnostic independently. A diagnostic verdict cannot "
+                        "replace evidence or a successful arithmetic check.",
                         {**context, "requirements": targets,
                          "claims": [c for c in claims if c["index"] in selected]},
                         reserve=later if operation == "draft_review_conflicts" else 0,
@@ -342,6 +385,16 @@ class DraftVerifyPipeline:
                     checks.update(resolved)
                 for index, atom in indexed.items():
                     verdict = checks.get(index)
+                    reviewer_counts[verdict.verdict if verdict else "missing"] += 1
+                    if atom.checker_fault:
+                        await event(
+                            "draft_checker_fault_reviewed", VERIFIER,
+                            "Recorded diagnostic review without lifting deterministic withholding.",
+                            claim_id=atom.claim.claim_id,
+                            verdict=verdict.verdict if verdict else None,
+                            reason=verdict.reason if verdict else "No independent verdict.",
+                        )
+                        continue
                     if verdict is None or verdict.verdict != "supported":
                         atom.failure = (verdict.reason if verdict else
                                         "No valid independent verdict for this claim.")
@@ -370,10 +423,11 @@ class DraftVerifyPipeline:
             return {ref: req for ref, req in targets.items() if ref not in covered}
 
         for turn in range(1, 3):
-            failed = {a.claim.claim_id: a for a in active if a.failure}
+            failed = {a.claim.claim_id: a for a in active if a.failure and not a.checker_fault}
             missing = gaps()
             if not (missing or failed) or draft is None:
                 break
+            repair_loops += 1
             result = await generate(
                 "draft_repair", REPAIRER, DraftRepair,
                 "Repair only listed obligations and rejected propositions. Keep replacements "
@@ -390,7 +444,8 @@ class DraftVerifyPipeline:
                 p for p in result.parsed.changes if p.replaces in failed or p.replaces is None
             ]
             await event("draft_repair_proposed", REPAIRER, "A bounded repair proposed changes.",
-                        round=turn, patches=[p.model_dump() for p in patches])
+                        round=turn, patches=[p.model_dump() for p in patches],
+                        raw_output=result.raw_text)
             prior_text = {a.claim.statement for a in active}
             sections = [(failed[p.replaces].position[0] if p.replaces else len(draft.answer) + i,
                          p.text) for i, p in enumerate(patches)]
@@ -430,12 +485,21 @@ class DraftVerifyPipeline:
             to_status=TaskStatus.COMPLETED if draft else TaskStatus.FAILED,
             reason="Verification finished." if draft else "No valid draft was produced.",
         )
+        await event(
+            "draft_verify_summary", "lead",
+            f"{sum(classes.values())} claims checked; "
+            f"{sum(deterministic_failures.values())} deterministic rejections; "
+            f"{sum(reviewer_counts.values())} reviewer outcomes; {repair_loops} repair loops.",
+            claims_by_class=dict(classes), deterministic_rejections=dict(deterministic_failures),
+            reviewer_verdicts=dict(reviewer_counts), repair_loops=repair_loops,
+        )
         await self.gate.persist_decision(outcome.gate_record)
         return outcome
 
     async def _check(
         self, run_id, author, task_id, prompt, atom, passages, position, source,
     ) -> CheckedAtom:
+        atom = atom.for_sources(has_records=bool(passages))
         text = atom.text.strip()
         cited = [passages[i - 1] for i in atom.passages if 1 <= i <= len(passages)]
         failure = None

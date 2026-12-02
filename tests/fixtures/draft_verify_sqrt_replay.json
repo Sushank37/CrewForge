@@ -1,0 +1,878 @@
+{
+  "source_commit": "74bc22eb3617168522304507edd2bc763650cacb",
+  "limitations": "Historical traces contain retained propositions and parsed repair patches. Raw extractor and repair bodies, unanchored extracted objects, original operand bindings and passage values are unavailable. Tests inject explicit irrelevant citation fields.",
+  "runs": [
+    {
+      "run": "sqrt-01",
+      "draft": "Let **N** be the number and **x** your current guess for its square root. Improve your guess with:\n\n**new guess = (x + N ÷ x) ÷ 2**\n\nRepeat using each new guess until the digits stop changing much. Check your result by squaring it: the answer multiplied by itself should be close to **N**.\n\nExample: For 10, start with 3. The next guess is (3 + 10 ÷ 3) ÷ 2 = 3.1667; repeating gives about 3.1623, and 3.1623 × 3.1623 is about 10.",
+      "extractions": [
+        {
+          "proposed_count": 5,
+          "retained": [
+            {
+              "text": "Let **N** be the number and **x** your current guess for its square root.",
+              "claim_class": "record_grounded",
+              "historical_failure": "A numbered passage does not exist."
+            },
+            {
+              "text": "Improve your guess with:\n\n**new guess = (x + N ÷ x) ÷ 2**",
+              "claim_class": "record_grounded",
+              "historical_failure": "A numbered passage does not exist."
+            },
+            {
+              "text": "Repeat using each new guess until the digits stop changing much.",
+              "claim_class": "record_grounded",
+              "historical_failure": "A numbered passage does not exist."
+            },
+            {
+              "text": "Check your result by squaring it: the answer multiplied by itself should be close to **N**.",
+              "claim_class": "record_grounded",
+              "historical_failure": "A numbered passage does not exist."
+            },
+            {
+              "text": "Example: For 10, start with 3. The next guess is (3 + 10 ÷ 3) ÷ 2 = 3.1667; repeating gives about 3.1623, and 3.1623 × 3.1623 is about 10.",
+              "claim_class": "computed",
+              "historical_failure": "A numbered passage does not exist."
+            }
+          ]
+        },
+        {
+          "proposed_count": 5,
+          "retained": [
+            {
+              "text": "To estimate the square root of a positive number N, choose a positive starting guess x.",
+              "claim_class": "record_grounded",
+              "historical_failure": "A numbered passage does not exist."
+            },
+            {
+              "text": "Improve the estimate by calculating (x + N ÷ x) ÷ 2; use that result as the new guess.",
+              "claim_class": "record_grounded",
+              "historical_failure": "A numbered passage does not exist."
+            },
+            {
+              "text": "Repeat the calculation with each new guess until successive guesses are nearly the same.",
+              "claim_class": "record_grounded",
+              "historical_failure": "A numbered passage does not exist."
+            },
+            {
+              "text": "Check the estimate by multiplying it by itself; the result should be close to N.",
+              "claim_class": "record_grounded",
+              "historical_failure": "A numbered passage does not exist."
+            },
+            {
+              "text": "Example: To estimate the square root of 10, start with 3. The next guess is (3 + 10 ÷ 3) ÷ 2 = 3.1667. Repeating the calculation gives about 3.1623, and 3.1623 × 3.1623 is about 10.",
+              "claim_class": "computed",
+              "historical_failure": "A numbered passage does not exist."
+            }
+          ]
+        },
+        {
+          "proposed_count": 12,
+          "retained": [
+            {
+              "text": "To estimate the square root of a positive number N without using the square-root symbol, choose a positive guess x.",
+              "claim_class": "record_grounded",
+              "historical_failure": "A numbered passage does not exist."
+            },
+            {
+              "text": "Improve a positive guess x for the square root of N by calculating (x + N ÷ x) ÷ 2; use the result as your next guess.",
+              "claim_class": "record_grounded",
+              "historical_failure": "A numbered passage does not exist."
+            },
+            {
+              "text": "Repeat the calculation with each new guess until successive guesses are close enough for your purposes.",
+              "claim_class": "record_grounded",
+              "historical_failure": "A numbered passage does not exist."
+            },
+            {
+              "text": "Check an estimate by multiplying it by itself; the product should be close to the original number N.",
+              "claim_class": "record_grounded",
+              "historical_failure": "A numbered passage does not exist."
+            },
+            {
+              "text": "Calculate (3 + 10 ÷ 3) ÷ 2 = 3.1667. Repeating the calculation gives about 3.1623; squaring that estimate gives about 10.",
+              "claim_class": "computed",
+              "historical_failure": "A numbered passage does not exist."
+            },
+            {
+              "text": "For a positive number N, estimate its square root by starting with any positive guess x and refining that guess.",
+              "claim_class": "record_grounded",
+              "historical_failure": "A numbered passage does not exist."
+            },
+            {
+              "text": "For a positive number N, refine your current guess x by finding the average of x and N ÷ x: calculate (x + N ÷ x) ÷ 2.",
+              "claim_class": "record_grounded",
+              "historical_failure": "A numbered passage does not exist."
+            },
+            {
+              "text": "Use each refined guess as x in the next calculation, and stop when successive guesses are nearly identical.",
+              "claim_class": "record_grounded",
+              "historical_failure": "A numbered passage does not exist."
+            },
+            {
+              "text": "To see whether your estimate is accurate, multiply it by itself and compare the product with N.",
+              "claim_class": "record_grounded",
+              "historical_failure": "A numbered passage does not exist."
+            }
+          ]
+        }
+      ],
+      "repair_proposals": [
+        [
+          {
+            "replaces": "clm_33fc2c88cf69",
+            "text": "To estimate the square root of a positive number N, choose a positive starting guess x."
+          },
+          {
+            "replaces": "clm_c98a7b4603b9",
+            "text": "Improve the estimate by calculating (x + N ÷ x) ÷ 2; use that result as the new guess."
+          },
+          {
+            "replaces": "clm_ab5843f3cfb6",
+            "text": "Repeat the calculation with each new guess until successive guesses are nearly the same."
+          },
+          {
+            "replaces": "clm_6580b11cd8b1",
+            "text": "Check the estimate by multiplying it by itself; the result should be close to N."
+          },
+          {
+            "replaces": "clm_5514a9da8a5f",
+            "text": "Example: To estimate the square root of 10, start with 3. The next guess is (3 + 10 ÷ 3) ÷ 2 = 3.1667. Repeating the calculation gives about 3.1623, and 3.1623 × 3.1623 is about 10."
+          }
+        ],
+        [
+          {
+            "replaces": "clm_33fc2c88cf69",
+            "text": "To estimate the square root of a positive number N without using the square-root symbol, choose a positive guess x."
+          },
+          {
+            "replaces": "clm_c98a7b4603b9",
+            "text": "Improve a positive guess x for the square root of N by calculating (x + N ÷ x) ÷ 2; use the result as your next guess."
+          },
+          {
+            "replaces": "clm_ab5843f3cfb6",
+            "text": "Repeat the calculation with each new guess until successive guesses are close enough for your purposes."
+          },
+          {
+            "replaces": "clm_6580b11cd8b1",
+            "text": "Check an estimate by multiplying it by itself; the product should be close to the original number N."
+          },
+          {
+            "replaces": "clm_5514a9da8a5f",
+            "text": "Example: To estimate the square root of 10, start with 3. Calculate (3 + 10 ÷ 3) ÷ 2 = 3.1667. Repeating the calculation gives about 3.1623; squaring that estimate gives about 10."
+          },
+          {
+            "replaces": "clm_a5c8206bd20d",
+            "text": "For a positive number N, estimate its square root by starting with any positive guess x and refining that guess."
+          },
+          {
+            "replaces": "clm_b328d2507ee5",
+            "text": "For a positive number N, refine your current guess x by finding the average of x and N ÷ x: calculate (x + N ÷ x) ÷ 2."
+          },
+          {
+            "replaces": "clm_1a22ea5b8243",
+            "text": "Use each refined guess as x in the next calculation, and stop when successive guesses are nearly identical."
+          },
+          {
+            "replaces": "clm_4a7f02793aab",
+            "text": "To see whether your estimate is accurate, multiply it by itself and compare the product with N."
+          },
+          {
+            "replaces": "clm_f9a763791821",
+            "text": "Example: To estimate the square root of 10, begin with 3 and calculate (3 + 10 ÷ 3) ÷ 2 = 3.1667. Repeating the process gives about 3.1623, whose square is about 10."
+          }
+        ]
+      ]
+    },
+    {
+      "run": "sqrt-02",
+      "draft": "Use this repeating calculation for a nonnegative number N:\n\n1. Choose a positive starting guess x.\n2. Replace x with (x + N/x) / 2.\n3. Repeat until the guess changes very little.\n\nExample: To calculate the square root of 10, start with x = 3. The next guesses are (3 + 10/3) / 2 = 3.1667, then (3.1667 + 10/3.1667) / 2 ≈ 3.1623. So the square root of 10 is approximately 3.1623.",
+      "extractions": [
+        {
+          "proposed_count": 8,
+          "retained": [
+            {
+              "text": "Use this repeating calculation for a nonnegative number N:",
+              "claim_class": "record_grounded",
+              "historical_failure": "A numbered passage does not exist."
+            },
+            {
+              "text": "Choose a positive starting guess x.",
+              "claim_class": "record_grounded",
+              "historical_failure": "A numbered passage does not exist."
+            },
+            {
+              "text": "Replace x with (x + N/x) / 2.",
+              "claim_class": "record_grounded",
+              "historical_failure": "A numbered passage does not exist."
+            },
+            {
+              "text": "Repeat until the guess changes very little.",
+              "claim_class": "record_grounded",
+              "historical_failure": "A numbered passage does not exist."
+            },
+            {
+              "text": "So the square root of 10 is approximately 3.1623.",
+              "claim_class": "computed",
+              "historical_failure": "A numbered passage does not exist."
+            }
+          ]
+        }
+      ],
+      "repair_proposals": [
+        []
+      ]
+    },
+    {
+      "run": "sqrt-03",
+      "draft": "A square root is a number that, when multiplied by itself, gives the original number.\n\nFor a positive number n, you can estimate its square root without using the square-root symbol:\n\n1. Choose a positive starting guess x.\n2. Calculate a better guess with: new guess = (x + n/x) / 2.\n3. Use the new guess as x and repeat until the estimate stops changing much.\n\nExample: To estimate the square root of 10, start with x = 3; the next guess is (3 + 10/3) / 2 = 3.1667; repeating gives about 3.1623, and 3.1623 × 3.1623 is about 10.\n\nFor a perfect square, you can also recognize the answer directly: 7 × 7 = 49, so the square root of 49 is 7.",
+      "extractions": [
+        {
+          "proposed_count": 7,
+          "retained": [
+            {
+              "text": "A square root is a number that, when multiplied by itself, gives the original number.",
+              "claim_class": "record_grounded",
+              "historical_failure": "A numbered passage does not exist."
+            },
+            {
+              "text": "For a positive number n, you can estimate its square root without using the square-root symbol:",
+              "claim_class": "record_grounded",
+              "historical_failure": "A numbered passage does not exist."
+            },
+            {
+              "text": "Choose a positive starting guess x.",
+              "claim_class": "record_grounded",
+              "historical_failure": "A numbered passage does not exist."
+            },
+            {
+              "text": "Calculate a better guess with: new guess = (x + n/x) / 2.",
+              "claim_class": "record_grounded",
+              "historical_failure": "A numbered passage does not exist."
+            },
+            {
+              "text": "Use the new guess as x and repeat until the estimate stops changing much.",
+              "claim_class": "record_grounded",
+              "historical_failure": "A numbered passage does not exist."
+            },
+            {
+              "text": "Example: To estimate the square root of 10, start with x = 3; the next guess is (3 + 10/3) / 2 = 3.1667; repeating gives about 3.1623, and 3.1623 × 3.1623 is about 10.",
+              "claim_class": "computed",
+              "historical_failure": "A numbered passage does not exist."
+            },
+            {
+              "text": "For a perfect square, you can also recognize the answer directly: 7 × 7 = 49, so the square root of 49 is 7.",
+              "claim_class": "computed",
+              "historical_failure": "A numbered passage does not exist."
+            }
+          ]
+        },
+        {
+          "proposed_count": 13,
+          "retained": [
+            {
+              "text": "A square root of a number is a value that, multiplied by itself, gives that number.",
+              "claim_class": "record_grounded",
+              "historical_failure": "A numbered passage does not exist."
+            },
+            {
+              "text": "To estimate the square root of a positive number n without writing the square-root symbol, use this repeated-guess method: start with a positive guess, then improve it using the formula in the next step.",
+              "claim_class": "record_grounded",
+              "historical_failure": "A numbered passage does not exist."
+            },
+            {
+              "text": "Choose a positive starting guess x for the square root of n.",
+              "claim_class": "record_grounded",
+              "historical_failure": "A numbered passage does not exist."
+            },
+            {
+              "text": "A convenient guess is a number whose square is near n.",
+              "claim_class": "record_grounded",
+              "historical_failure": "A numbered passage does not exist."
+            },
+            {
+              "text": "Improve the guess using this formula: new guess = (x + n/x) / 2.",
+              "claim_class": "record_grounded",
+              "historical_failure": "A numbered passage does not exist."
+            },
+            {
+              "text": "Here, n is the number whose square root you want, and x is your current guess.",
+              "claim_class": "record_grounded",
+              "historical_failure": "A numbered passage does not exist."
+            },
+            {
+              "text": "Replace x with the new guess and repeat the formula.",
+              "claim_class": "record_grounded",
+              "historical_failure": "A numbered passage does not exist."
+            },
+            {
+              "text": "Stop when successive guesses differ by less than the accuracy you need.",
+              "claim_class": "record_grounded",
+              "historical_failure": "A numbered passage does not exist."
+            },
+            {
+              "text": "Starting with x = 3, she gets (3 + 10/3) / 2 ≈ 3.1667. Repeating the calculation gives about 3.1623; checking, 3.1623 × 3.1623 ≈ 10.",
+              "claim_class": "computed",
+              "historical_failure": "A numbered passage does not exist."
+            },
+            {
+              "text": "For a perfect square, you can recognize the answer directly.",
+              "claim_class": "record_grounded",
+              "historical_failure": "A numbered passage does not exist."
+            }
+          ]
+        },
+        {
+          "proposed_count": 16,
+          "retained": [
+            {
+              "text": "A square root of a number is a value that, when multiplied by itself, gives the original number.",
+              "claim_class": "record_grounded",
+              "historical_failure": "A numbered passage does not exist."
+            },
+            {
+              "text": "For a positive number n, you can estimate its square root without writing the square-root symbol by repeatedly improving a guess.",
+              "claim_class": "record_grounded",
+              "historical_failure": "A numbered passage does not exist."
+            },
+            {
+              "text": "Choose a positive starting guess x for the square root of n; a number whose square is near n is a convenient choice.",
+              "claim_class": "record_grounded",
+              "historical_failure": "A numbered passage does not exist."
+            },
+            {
+              "text": "Improve the current guess x with this calculation: new guess = (x + n/x) / 2, where n is the number whose square root you want.",
+              "claim_class": "record_grounded",
+              "historical_failure": "A numbered passage does not exist."
+            },
+            {
+              "text": "Replace x with the new guess and repeat the calculation until successive guesses differ by less than the accuracy you need.",
+              "claim_class": "record_grounded",
+              "historical_failure": "A numbered passage does not exist."
+            },
+            {
+              "text": "Example: To estimate the square root of 10, start with x = 3. The next guess is (3 + 10/3) / 2 ≈ 3.1667; repeating gives about 3.1623, and 3.1623 × 3.1623 ≈ 10.",
+              "claim_class": "computed",
+              "historical_failure": "A numbered passage does not exist."
+            },
+            {
+              "text": "For a perfect square, you can identify the answer directly: 7 × 7 = 49, so the square root of 49 is 7.",
+              "claim_class": "computed",
+              "historical_failure": "A numbered passage does not exist."
+            },
+            {
+              "text": "A square root is a value that, multiplied by itself, gives the number you started with.",
+              "claim_class": "record_grounded",
+              "historical_failure": "A numbered passage does not exist."
+            },
+            {
+              "text": "To estimate the square root of a positive number n without the square-root symbol, start with a positive guess and repeatedly improve it using (x + n/x) / 2.",
+              "claim_class": "record_grounded",
+              "historical_failure": "A numbered passage does not exist."
+            },
+            {
+              "text": "For a positive number n, choose a positive starting guess x for its square root.",
+              "claim_class": "record_grounded",
+              "historical_failure": "A numbered passage does not exist."
+            },
+            {
+              "text": "For a starting guess x, a convenient choice is a number whose square is close to n.",
+              "claim_class": "record_grounded",
+              "historical_failure": "A numbered passage does not exist."
+            },
+            {
+              "text": "Calculate the improved guess as (x + n/x) / 2, where x is the current guess and n is the number whose square root you want.",
+              "claim_class": "record_grounded",
+              "historical_failure": "A numbered passage does not exist."
+            },
+            {
+              "text": "After calculating a new guess, use it in place of x and repeat the same calculation.",
+              "claim_class": "record_grounded",
+              "historical_failure": "A numbered passage does not exist."
+            },
+            {
+              "text": "Stop repeating when two successive guesses differ by less than your desired accuracy.",
+              "claim_class": "record_grounded",
+              "historical_failure": "A numbered passage does not exist."
+            },
+            {
+              "text": "Example: For n = 10 and a starting guess x = 3, the improved guess is (3 + 10/3) / 2 ≈ 3.1667. Repeating the calculation gives about 3.1623; checking, 3.1623 × 3.1623 ≈ 10.",
+              "claim_class": "computed",
+              "historical_failure": "A numbered passage does not exist."
+            },
+            {
+              "text": "For a perfect square, recognize the answer by checking which number multiplied by itself gives the original number; for instance, 7 × 7 = 49.",
+              "claim_class": "computed",
+              "historical_failure": "A numbered passage does not exist."
+            }
+          ]
+        }
+      ],
+      "repair_proposals": [
+        [
+          {
+            "replaces": "clm_b53774841491",
+            "text": "1. A square root of a number is a value that, multiplied by itself, gives that number. For instance, 7 is a square root of 49 because 7 × 7 = 49."
+          },
+          {
+            "replaces": "clm_9106ce960aae",
+            "text": "2. To estimate the square root of a positive number n without writing the square-root symbol, use this repeated-guess method: start with a positive guess, then improve it using the formula in the next step."
+          },
+          {
+            "replaces": "clm_062ee1189d90",
+            "text": "3. Choose a positive starting guess x for the square root of n. A convenient guess is a number whose square is near n."
+          },
+          {
+            "replaces": "clm_d6eb3419c072",
+            "text": "4. Improve the guess using this formula: new guess = (x + n/x) / 2. Here, n is the number whose square root you want, and x is your current guess."
+          },
+          {
+            "replaces": "clm_59e53a724521",
+            "text": "5. Replace x with the new guess and repeat the formula. Stop when successive guesses differ by less than the accuracy you need."
+          },
+          {
+            "replaces": "clm_0e68cf3d2595",
+            "text": "6. Example: Maya wants to estimate the square root of 10. Starting with x = 3, she gets (3 + 10/3) / 2 ≈ 3.1667. Repeating the calculation gives about 3.1623; checking, 3.1623 × 3.1623 ≈ 10."
+          },
+          {
+            "replaces": "clm_7bb90eb59bd8",
+            "text": "7. For a perfect square, you can recognize the answer directly. Example: 7 × 7 = 49, so 7 is a square root of 49."
+          }
+        ],
+        [
+          {
+            "replaces": "clm_b53774841491",
+            "text": "A square root of a number is a value that, when multiplied by itself, gives the original number."
+          },
+          {
+            "replaces": "clm_9106ce960aae",
+            "text": "For a positive number n, you can estimate its square root without writing the square-root symbol by repeatedly improving a guess."
+          },
+          {
+            "replaces": "clm_062ee1189d90",
+            "text": "Choose a positive starting guess x for the square root of n; a number whose square is near n is a convenient choice."
+          },
+          {
+            "replaces": "clm_d6eb3419c072",
+            "text": "Improve the current guess x with this calculation: new guess = (x + n/x) / 2, where n is the number whose square root you want."
+          },
+          {
+            "replaces": "clm_59e53a724521",
+            "text": "Replace x with the new guess and repeat the calculation until successive guesses differ by less than the accuracy you need."
+          },
+          {
+            "replaces": "clm_0e68cf3d2595",
+            "text": "Example: To estimate the square root of 10, start with x = 3. The next guess is (3 + 10/3) / 2 ≈ 3.1667; repeating gives about 3.1623, and 3.1623 × 3.1623 ≈ 10."
+          },
+          {
+            "replaces": "clm_7bb90eb59bd8",
+            "text": "For a perfect square, you can identify the answer directly: 7 × 7 = 49, so the square root of 49 is 7."
+          },
+          {
+            "replaces": "clm_c61155b00852",
+            "text": "A square root is a value that, multiplied by itself, gives the number you started with."
+          },
+          {
+            "replaces": "clm_71543b2ea28f",
+            "text": "To estimate the square root of a positive number n without the square-root symbol, start with a positive guess and repeatedly improve it using (x + n/x) / 2."
+          },
+          {
+            "replaces": "clm_0a186f41e5a1",
+            "text": "For a positive number n, choose a positive starting guess x for its square root."
+          },
+          {
+            "replaces": "clm_5c2bf856303b",
+            "text": "For a starting guess x, a convenient choice is a number whose square is close to n."
+          },
+          {
+            "replaces": "clm_d80cc50c3043",
+            "text": "Calculate the improved guess as (x + n/x) / 2, where x is the current guess and n is the number whose square root you want."
+          },
+          {
+            "replaces": "clm_611ae90e5f5d",
+            "text": "In the calculation (x + n/x) / 2, n is the number you want the square root of, and x is your current guess."
+          },
+          {
+            "replaces": "clm_18db7f335855",
+            "text": "After calculating a new guess, use it in place of x and repeat the same calculation."
+          },
+          {
+            "replaces": "clm_b598dcd0080b",
+            "text": "Stop repeating when two successive guesses differ by less than your desired accuracy."
+          },
+          {
+            "replaces": "clm_0bcb7d3af52e",
+            "text": "Example: For n = 10 and a starting guess x = 3, the improved guess is (3 + 10/3) / 2 ≈ 3.1667. Repeating the calculation gives about 3.1623; checking, 3.1623 × 3.1623 ≈ 10."
+          },
+          {
+            "replaces": "clm_107ba2a644c5",
+            "text": "For a perfect square, recognize the answer by checking which number multiplied by itself gives the original number; for instance, 7 × 7 = 49."
+          }
+        ]
+      ]
+    },
+    {
+      "run": "sqrt-04",
+      "draft": "To find the square root of a nonnegative number without using the square root symbol, look for a number that, when multiplied by itself, gives the original number.\n\nFor a quick approximation, use this method:\n1. Choose a guess, x.\n2. Calculate (x + N/x) / 2, where N is the number you started with.\n3. Use the result as your new guess and repeat until it stops changing much.\n\nExample: To estimate the square root of 10, start with x = 3. The next guess is (3 + 10/3) / 2, or about 3.1667. Repeating gives about 3.1623. Squaring 3.1623 gives approximately 10.\n\nFor an exact answer, check whether the number is a perfect square. For example, 5 multiplied by 5 equals 25, so the square root of 25 is 5.",
+      "extractions": [
+        {
+          "proposed_count": 12,
+          "retained": [
+            {
+              "text": "To find the square root of a nonnegative number without using the square root symbol, look for a number that, when multiplied by itself, gives the original number.",
+              "claim_class": "record_grounded",
+              "historical_failure": "A numbered passage does not exist."
+            },
+            {
+              "text": "For a quick approximation, use this method:",
+              "claim_class": "record_grounded",
+              "historical_failure": "A numbered passage does not exist."
+            },
+            {
+              "text": "Choose a guess, x.",
+              "claim_class": "record_grounded",
+              "historical_failure": "A numbered passage does not exist."
+            },
+            {
+              "text": "Calculate (x + N/x) / 2, where N is the number you started with.",
+              "claim_class": "record_grounded",
+              "historical_failure": "A numbered passage does not exist."
+            },
+            {
+              "text": "Use the result as your new guess and repeat until it stops changing much.",
+              "claim_class": "record_grounded",
+              "historical_failure": "A numbered passage does not exist."
+            },
+            {
+              "text": "Example: To estimate the square root of 10, start with x = 3.",
+              "claim_class": "record_grounded",
+              "historical_failure": "A numbered passage does not exist."
+            },
+            {
+              "text": "The next guess is (3 + 10/3) / 2, or about 3.1667.",
+              "claim_class": "computed",
+              "historical_failure": "A numbered passage does not exist."
+            },
+            {
+              "text": "Repeating gives about 3.1623.",
+              "claim_class": "computed",
+              "historical_failure": "A numbered passage does not exist."
+            },
+            {
+              "text": "Squaring 3.1623 gives approximately 10.",
+              "claim_class": "computed",
+              "historical_failure": "A numbered passage does not exist."
+            },
+            {
+              "text": "For an exact answer, check whether the number is a perfect square.",
+              "claim_class": "record_grounded",
+              "historical_failure": "A numbered passage does not exist."
+            }
+          ]
+        }
+      ],
+      "repair_proposals": []
+    },
+    {
+      "run": "sqrt-05",
+      "draft": "Use repeated averaging, also called Newton’s method.\n\nFor a positive number N, start with a guess x. Then repeatedly calculate: new guess = (old guess + N ÷ old guess) ÷ 2.\n\nExample: To find the square root of 20, start with 4. The next guess is (4 + 20 ÷ 4) ÷ 2 = 4.5. The following guess is (4.5 + 20 ÷ 4.5) ÷ 2 ≈ 4.4722. Repeating gives a closer approximation to 4.4721.\n\nFor a perfect square, you can also find a number that multiplies by itself to give the original number. Example: 7 × 7 = 49, so the square root of 49 is 7.\n\nMost numbers do not have an exact finite decimal answer, so keep repeating until you have enough decimal places. This averaging method works for positive numbers; zero has square root 0, and negative numbers have no real-number square root.",
+      "extractions": [
+        {
+          "proposed_count": 11,
+          "retained": [
+            {
+              "text": "Use repeated averaging, also called Newton’s method.",
+              "claim_class": "record_grounded",
+              "historical_failure": "A numbered passage does not exist."
+            },
+            {
+              "text": "For a positive number N, start with a guess x.",
+              "claim_class": "record_grounded",
+              "historical_failure": "A numbered passage does not exist."
+            },
+            {
+              "text": "Then repeatedly calculate: new guess = (old guess + N ÷ old guess) ÷ 2.",
+              "claim_class": "record_grounded",
+              "historical_failure": "A numbered passage does not exist."
+            },
+            {
+              "text": "Example: To find the square root of 20, start with 4.",
+              "claim_class": "record_grounded",
+              "historical_failure": "A numbered passage does not exist."
+            },
+            {
+              "text": "The next guess is (4 + 20 ÷ 4) ÷ 2 = 4.5.",
+              "claim_class": "computed",
+              "historical_failure": "A numbered passage does not exist."
+            },
+            {
+              "text": "The following guess is (4.5 + 20 ÷ 4.5) ÷ 2 ≈ 4.4722.",
+              "claim_class": "computed",
+              "historical_failure": "A numbered passage does not exist."
+            },
+            {
+              "text": "Repeating gives a closer approximation to 4.4721.",
+              "claim_class": "computed",
+              "historical_failure": "A numbered passage does not exist."
+            },
+            {
+              "text": "For a perfect square, you can also find a number that multiplies by itself to give the original number.",
+              "claim_class": "record_grounded",
+              "historical_failure": "A numbered passage does not exist."
+            },
+            {
+              "text": "Example: 7 × 7 = 49, so the square root of 49 is 7.",
+              "claim_class": "computed",
+              "historical_failure": "A numbered passage does not exist."
+            },
+            {
+              "text": "Most numbers do not have an exact finite decimal answer, so keep repeating until you have enough decimal places.",
+              "claim_class": "record_grounded",
+              "historical_failure": "A numbered passage does not exist."
+            },
+            {
+              "text": "This averaging method works for positive numbers; zero has square root 0, and negative numbers have no real-number square root.",
+              "claim_class": "record_grounded",
+              "historical_failure": "A numbered passage does not exist."
+            }
+          ]
+        },
+        {
+          "proposed_count": 14,
+          "retained": [
+            {
+              "text": "To estimate the square root of a positive number N without using the square-root symbol, use Newton’s averaging method: choose a positive guess x, then repeatedly replace it with (x + N ÷ x) ÷ 2.",
+              "claim_class": "record_grounded",
+              "historical_failure": "A numbered passage does not exist."
+            },
+            {
+              "text": "For a positive number N, choose any positive starting guess x; a guess near the answer may take fewer iterations.",
+              "claim_class": "record_grounded",
+              "historical_failure": "A numbered passage does not exist."
+            },
+            {
+              "text": "Update the guess with this calculation: new guess = (old guess + N ÷ old guess) ÷ 2.",
+              "claim_class": "record_grounded",
+              "historical_failure": "A numbered passage does not exist."
+            },
+            {
+              "text": "Example: Maya wants to estimate the square root of 20, so she starts with the guess 4.",
+              "claim_class": "computed",
+              "historical_failure": "A numbered passage does not exist."
+            },
+            {
+              "text": "Example: Maya’s next guess is (4 + 20 ÷ 4) ÷ 2 = 4.5.",
+              "claim_class": "computed",
+              "historical_failure": "A numbered passage does not exist."
+            },
+            {
+              "text": "Example: Using 4.5 as the old guess, Maya calculates (4.5 + 20 ÷ 4.5) ÷ 2 ≈ 4.4722.",
+              "claim_class": "computed",
+              "historical_failure": "A numbered passage does not exist."
+            },
+            {
+              "text": "Example: Maya can repeat the averaging calculation to refine her estimate; the guesses approach 4.4721, whose square is approximately 20.",
+              "claim_class": "computed",
+              "historical_failure": "A numbered passage does not exist."
+            },
+            {
+              "text": "For a perfect square, find the number that multiplied by itself equals the original number.",
+              "claim_class": "record_grounded",
+              "historical_failure": "A numbered passage does not exist."
+            },
+            {
+              "text": "Example: 7 × 7 = 49, so 7 is the number that multiplied by itself gives 49.",
+              "claim_class": "computed",
+              "historical_failure": "A numbered passage does not exist."
+            },
+            {
+              "text": "This averaging method applies to positive numbers.",
+              "claim_class": "record_grounded",
+              "historical_failure": "A numbered passage does not exist."
+            }
+          ]
+        },
+        {
+          "proposed_count": 33,
+          "retained": [
+            {
+              "text": "To estimate the square root of a positive number without writing the square-root symbol, use repeated averaging, also called Newton’s method.",
+              "claim_class": "record_grounded",
+              "historical_failure": "A numbered passage does not exist."
+            },
+            {
+              "text": "Improve the guess by calculating: new guess = (old guess + N ÷ old guess) ÷ 2.",
+              "claim_class": "record_grounded",
+              "historical_failure": "A numbered passage does not exist."
+            },
+            {
+              "text": "Repeat with each new guess.",
+              "claim_class": "record_grounded",
+              "historical_failure": "A numbered passage does not exist."
+            },
+            {
+              "text": "For a perfect square, the answer is the number that multiplied by itself gives the original number.",
+              "claim_class": "record_grounded",
+              "historical_failure": "A numbered passage does not exist."
+            },
+            {
+              "text": "The averaging method applies to positive numbers.",
+              "claim_class": "record_grounded",
+              "historical_failure": "A numbered passage does not exist."
+            },
+            {
+              "text": "To estimate the square root of a positive number N without using the square-root symbol, choose a positive guess x and repeatedly replace it with (x + N ÷ x) ÷ 2.",
+              "claim_class": "record_grounded",
+              "historical_failure": "A numbered passage does not exist."
+            },
+            {
+              "text": "Update the estimate using: new guess = (old guess + N ÷ old guess) ÷ 2.",
+              "claim_class": "record_grounded",
+              "historical_failure": "A numbered passage does not exist."
+            },
+            {
+              "text": "Use the result as the old guess for the next calculation.",
+              "claim_class": "record_grounded",
+              "historical_failure": "A numbered passage does not exist."
+            },
+            {
+              "text": "For a perfect square, find the number that multiplied by itself equals the original number.",
+              "claim_class": "record_grounded",
+              "historical_failure": "A numbered passage does not exist."
+            }
+          ]
+        }
+      ],
+      "repair_proposals": [
+        [
+          {
+            "replaces": "clm_9ee5277429ce",
+            "text": "1. To estimate the square root of a positive number N without using the square-root symbol, use Newton’s averaging method: choose a positive guess x, then repeatedly replace it with (x + N ÷ x) ÷ 2."
+          },
+          {
+            "replaces": "clm_2690f650d763",
+            "text": "2. For a positive number N, choose any positive starting guess x; a guess near the answer may take fewer iterations."
+          },
+          {
+            "replaces": "clm_d81acc4b53e9",
+            "text": "3. Update the guess with this calculation: new guess = (old guess + N ÷ old guess) ÷ 2."
+          },
+          {
+            "replaces": "clm_9d8f3c0103a0",
+            "text": "4. Example: Maya wants to estimate the square root of 20, so she starts with the guess 4."
+          },
+          {
+            "replaces": "clm_3287fbdf3785",
+            "text": "5. Example: Maya’s next guess is (4 + 20 ÷ 4) ÷ 2 = 4.5."
+          },
+          {
+            "replaces": "clm_7a37512b186c",
+            "text": "6. Example: Using 4.5 as the old guess, Maya calculates (4.5 + 20 ÷ 4.5) ÷ 2 ≈ 4.4722."
+          },
+          {
+            "replaces": "clm_aa4f7651f7d4",
+            "text": "7. Example: Maya can repeat the averaging calculation to refine her estimate; the guesses approach 4.4721, whose square is approximately 20."
+          },
+          {
+            "replaces": "clm_2143d8f344a4",
+            "text": "8. For a perfect square, find the number that multiplied by itself equals the original number."
+          },
+          {
+            "replaces": "clm_f70b6772b3b5",
+            "text": "9. Example: 7 × 7 = 49, so 7 is the number that multiplied by itself gives 49."
+          },
+          {
+            "replaces": "clm_75ded4b7f4cc",
+            "text": "10. Many numbers have no exact finite decimal representation for their square root, so repeat the calculation until the estimate has enough decimal places for your purpose."
+          },
+          {
+            "replaces": "clm_8bde06f8e3f6",
+            "text": "11. This averaging method applies to positive numbers. Zero’s square root is 0, and negative numbers do not have square roots among the real numbers."
+          }
+        ],
+        [
+          {
+            "replaces": "clm_9ee5277429ce",
+            "text": "1. To estimate the square root of a positive number without writing the square-root symbol, use repeated averaging, also called Newton’s method."
+          },
+          {
+            "replaces": "clm_2690f650d763",
+            "text": "2. For a positive number N, begin with any positive guess x; a guess near the answer may take fewer calculations."
+          },
+          {
+            "replaces": "clm_d81acc4b53e9",
+            "text": "3. Improve the guess by calculating: new guess = (old guess + N ÷ old guess) ÷ 2. Repeat with each new guess."
+          },
+          {
+            "replaces": "clm_9d8f3c0103a0",
+            "text": "4. Example: Maya estimates the square root of 20 by starting with the guess 4."
+          },
+          {
+            "replaces": "clm_3287fbdf3785",
+            "text": "5. Example: Maya’s next guess is (4 + 20 ÷ 4) ÷ 2 = 4.5."
+          },
+          {
+            "replaces": "clm_7a37512b186c",
+            "text": "6. Example: Using 4.5 as the old guess, Maya calculates (4.5 + 20 ÷ 4.5) ÷ 2 ≈ 4.4722."
+          },
+          {
+            "replaces": "clm_aa4f7651f7d4",
+            "text": "7. Example: Maya can repeat the calculation; her estimates approach 4.4721, and 4.4721 × 4.4721 is approximately 20."
+          },
+          {
+            "replaces": "clm_2143d8f344a4",
+            "text": "8. For a perfect square, the answer is the number that multiplied by itself gives the original number."
+          },
+          {
+            "replaces": "clm_f70b6772b3b5",
+            "text": "9. Example: 7 × 7 = 49, so 7 is the square root of 49."
+          },
+          {
+            "replaces": "clm_75ded4b7f4cc",
+            "text": "10. If the answer is not a whole number, the estimates may continue as decimals; repeat until you have enough precision for your purpose."
+          },
+          {
+            "replaces": "clm_8bde06f8e3f6",
+            "text": "11. The averaging method applies to positive numbers. Zero’s square root is 0, while negative numbers have no square root among the real numbers."
+          },
+          {
+            "replaces": "clm_2a173358561e",
+            "text": "12. To estimate the square root of a positive number N without using the square-root symbol, choose a positive guess x and repeatedly replace it with (x + N ÷ x) ÷ 2."
+          },
+          {
+            "replaces": "clm_d75e24ca781b",
+            "text": "13. For a positive number N, choose any positive starting guess x; starting near the answer may reduce the number of updates needed."
+          },
+          {
+            "replaces": "clm_f31819d6e5aa",
+            "text": "14. Update the estimate using: new guess = (old guess + N ÷ old guess) ÷ 2. Use the result as the old guess for the next calculation."
+          },
+          {
+            "replaces": "clm_04df6317fd97",
+            "text": "15. Example: Maya wants to estimate the square root of 20, so she starts with the guess 4."
+          },
+          {
+            "replaces": "clm_bedd49303dda",
+            "text": "16. Example: Maya calculates (4 + 20 ÷ 4) ÷ 2 = 4.5 for her next guess."
+          },
+          {
+            "replaces": "clm_2c6eff37bfc8",
+            "text": "17. Example: Maya uses 4.5 as the old guess and calculates (4.5 + 20 ÷ 4.5) ÷ 2 ≈ 4.4722."
+          },
+          {
+            "replaces": "clm_ed41c9b09e5e",
+            "text": "18. Example: Maya can repeat the averaging calculation to refine her estimate; the guesses approach 4.4721, whose square is approximately 20."
+          },
+          {
+            "replaces": "clm_e549006bdbf8",
+            "text": "19. For a perfect square, find the number that multiplied by itself equals the original number."
+          },
+          {
+            "replaces": "clm_79e027757a35",
+            "text": "20. Example: 7 × 7 = 49, so 7 is the number that multiplied by itself gives 49."
+          }
+        ]
+      ]
+    }
+  ]
+}
