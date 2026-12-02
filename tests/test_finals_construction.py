@@ -608,7 +608,7 @@ async def test_document_reconciliation_recovers_only_open_deliverables(tmp_path,
     from crewforge.core.synthesis import DocumentAnswerAudit
     from crewforge.core.worker import DocumentReading
     from crewforge.storage.database import Database
-    from tests.fake_provider import FakeProvider
+    from tests.fake_provider import FakeProvider, with_document_audit_quotes
 
     settings = CrewForgeSettings(_env_file=None, db_path=tmp_path / "documents.sqlite",
                                  enable_v7_collaboration=True, enable_compact_construction=True,
@@ -655,7 +655,7 @@ async def test_document_reconciliation_recovers_only_open_deliverables(tmp_path,
                 else ["deliv_1"], "reason": "Checked against both records."}
 
     try:
-        runner = NetworkRunner(provider=FakeProvider(handler=handler), database=db,
+        runner = NetworkRunner(provider=FakeProvider(handler=with_document_audit_quotes(handler)), database=db,
                                budget_manager=BudgetManager(db, settings), settings=settings)
         answer = await runner.run(
             "Use only the attached records. Can the west and east parcels be handed over?",
@@ -666,7 +666,7 @@ async def test_document_reconciliation_recovers_only_open_deliverables(tmp_path,
                                   content="The west authorization is signed. The east is a draft."),
             ],
         )
-        assert review_round == 2
+        assert review_round == (2 if accept_recovery else 3)
         assert answer.verification.answer_complete is accept_recovery
         assert left in answer.answer
         assert (right in answer.answer) is accept_recovery

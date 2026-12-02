@@ -204,6 +204,9 @@ class RequirementDeliverable(BaseModel):
     requirement_ref: str = Field(pattern=r"^req_[1-9][0-9]*$")
     task_ref: str = Field(min_length=1, max_length=24)
     text: str = Field(min_length=1, max_length=600)
+    subrequirements: list[Annotated[str, Field(min_length=1, max_length=400)]] = Field(
+        default_factory=list, max_length=8,
+    )
     kind: Literal["calculation", "comparison", "explanation", "recommendation", "conditional"]
 
 

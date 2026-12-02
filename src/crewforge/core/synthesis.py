@@ -12,6 +12,7 @@ from crewforge.core.budget import BudgetError
 from crewforge.core.executor import ModelExecutor, RunDeadlineExceededError
 from crewforge.core.honesty_gate import HonestyGate, HonestyGateResult
 from crewforge.core.messaging import MessageBus
+from crewforge.core.record_prose import unfinished_proposition, unsupported_record_attribute
 from crewforge.core.requirements import claim_addresses_kind, reviewed_deliverables
 from crewforge.core.retrieval import record_source
 from crewforge.prompts.synthesis import (
@@ -46,6 +47,12 @@ class DocumentAuditGap(BaseModel):
     missing_part: diagnostic_text(600, 1)
 
 
+class DocumentCoverageQuote(BaseModel):
+    subrequirement_id: str
+    claim_id: str
+    quote: str
+
+
 class DocumentAnswerAudit(BaseModel):
     safe: bool
     complete: bool
@@ -53,6 +60,7 @@ class DocumentAnswerAudit(BaseModel):
     reason: diagnostic_text(800, 1)
     block_kind: Literal["unsupported", "contradicted", "omission", "formatting"] | None = None
     affected_claim_ids: list[str] = Field(default_factory=list, max_length=48)
+    coverage_quotes: list[DocumentCoverageQuote] = Field(default_factory=list, max_length=64)
     missing_parts: list[DocumentAuditGap] = Field(default_factory=list, max_length=48)
 
 
@@ -240,6 +248,14 @@ class LeadSynthesizer:
             eid: label for eid, source in sources.items()
             if (label := record_source(source, sources)) is not None
         }
+        parts = {
+            item.deliverable_id: {
+                f"{item.deliverable_id}.{i}": requirement
+                for i, requirement in enumerate(item.subrequirements or [item.text], 1)
+            }
+            for item in plan.deliverables
+        }
+        prose_dropped = {}
         dropped = set()
         for item in plan.deliverables:
             for claim in latest.values():
@@ -265,6 +281,13 @@ class LeadSynthesizer:
                 if invalid_evidence:
                     dropped.add(claim.claim_id)
                     continue
+                cited_text = "\n".join(sources[eid].excerpt for eid in claim.evidence_ids)
+                prose_issue = ("A visibly unfinished proposition was withheld."
+                               if unfinished_proposition(claim.statement, cited_text) else
+                               unsupported_record_attribute(claim.statement, cited_text))
+                if prose_issue:
+                    prose_dropped[claim.claim_id] = prose_issue
+                    continue
                 eligible.setdefault(item.deliverable_id, []).append(claim)
                 if claim.claim_id in candidate.referenced_claim_ids:
                     continue
@@ -289,6 +312,12 @@ class LeadSynthesizer:
                 message="Withheld propositions with an unresolved record citation.",
                 payload={"claims": sorted(dropped)},
             ))
+        if prose_dropped:
+            await self._db.append_event(ExecutionEvent(
+                run_id=run_id, actor=reviewer_id, event_type="document_prose_withheld",
+                message="Withheld defective prose before answer audit.",
+                payload={"claims": prose_dropped},
+            ))
         if not candidate.referenced_claim_ids:
             reason = "No independently approved record conclusions to audit."
             return candidate, verdicts, reason, False, None
@@ -301,6 +330,7 @@ class LeadSynthesizer:
                 and not (e.source_location or "").startswith("excerpt:")
             ],
             "deliverables": {d.deliverable_id: d.text for d in plan.deliverables},
+            "subrequirements": parts,
             "answer": [
                 {"claim_id": cid, "text": latest[cid].statement,
                  "assumptions": latest[cid].assumptions,
@@ -333,7 +363,11 @@ class LeadSynthesizer:
                     "For safe=false classify block_kind as unsupported, contradicted, omission, "
                     "or formatting. Use formatting only when every claim and citation is "
                     "substantively supported and the defect is purely presentational. For "
-                    "unsupported or contradicted claims identify the exact affected_claim_ids."
+                    "unsupported or contradicted claims identify the exact affected_claim_ids. "
+                    "Use affected_claim_ids also for malformed fragments. For each subrequirement "
+                    "copy an exact substantive answer quote from one displayed claim, including "
+                    "the actor or decision when asked. Return its subrequirement_id, claim_id, "
+                    "and quote. Leave it unquoted if the exact action is only implied."
                 ),
             )
             audit = response.parsed
@@ -346,10 +380,39 @@ class LeadSynthesizer:
         formatting = not audit.safe and audit.block_kind == "formatting"
         omission = not audit.safe and audit.block_kind == "omission"
         release_safe = audit.safe or formatting or omission
-        complete = audit.complete and not omission
+        candidate_ids = set(candidate.referenced_claim_ids)
+        quote_ids = {
+            item.subrequirement_id for item in audit.coverage_quotes
+            if item.claim_id in candidate_ids and len(item.quote.strip()) >= 8
+            and item.quote == item.quote.strip()
+            and item.quote in latest[item.claim_id].statement
+            and any(item.subrequirement_id in group and
+                    latest[item.claim_id] in eligible.get(ref, [])
+                    for ref, group in parts.items())
+        }
+        missing_quotes = {
+            ref: [text for identifier, text in group.items() if identifier not in quote_ids]
+            for ref, group in parts.items()
+        }
         covered = (
-            set(eligible).intersection(audit.covered_deliverable_ids) if release_safe else set()
+            {ref for ref, missing in missing_quotes.items() if not missing}
+            if release_safe else set()
         )
+        complete = audit.complete and not omission and len(covered) == len(parts)
+        if formatting and not excluded and audit.affected_claim_ids:
+            affected = frozenset(audit.affected_claim_ids)
+            if affected <= candidate_ids:
+                await self._db.append_event(ExecutionEvent(
+                    run_id=run_id, actor=reviewer_id,
+                    event_type="document_audit_fragments_withheld",
+                    message="Removed specifically identified malformed propositions.",
+                    payload={"claims": sorted(affected), "raw_output": raw},
+                ))
+                return await self._audit_document_answer(
+                    run_id=run_id, original_prompt=original_prompt, plan=plan, latest=latest,
+                    evidence=evidence, verdicts=verdicts, recover=recover,
+                    run_deadline_monotonic=run_deadline_monotonic, excluded=affected,
+                )
         if formatting:
             await self._db.append_event(ExecutionEvent(
                 run_id=run_id, actor="lead", event_type="document_answer_rerendered",
@@ -362,7 +425,9 @@ class LeadSynthesizer:
             payload={"safe": audit.safe, "complete": complete, "reason": audit.reason,
                      "block_kind": audit.block_kind, "raw_output": raw,
                      "affected_claim_ids": audit.affected_claim_ids,
-                     "covered": sorted(covered), "claims": candidate.referenced_claim_ids},
+                     "covered": sorted(covered), "verified_quotes": sorted(quote_ids),
+                     "open_subrequirements": {k: v for k, v in missing_quotes.items() if v},
+                     "claims": candidate.referenced_claim_ids},
         ))
         if not release_safe:
             affected = set(audit.affected_claim_ids)
@@ -393,8 +458,9 @@ class LeadSynthesizer:
 
         if recover is not None and not complete:
             missing_ids = {d.deliverable_id for d in plan.deliverables} - covered
-            gaps = {g.deliverable_id: g.missing_part for g in audit.missing_parts
-                    if g.deliverable_id in missing_ids}
+            gaps = {ref: " ".join(missing_quotes[ref]) for ref in missing_ids}
+            gaps.update({g.deliverable_id: g.missing_part
+                         for g in audit.missing_parts if g.deliverable_id in missing_ids})
             if gaps and (updated := await recover(gaps)) is not None:
                 new_latest = {
                     c.claim_id: c for c in sorted(updated.claims, key=lambda c: c.version)
@@ -402,7 +468,7 @@ class LeadSynthesizer:
                 repaired, reviews, blocked, complete, _ = await self._audit_document_answer(
                     run_id=run_id, original_prompt=original_prompt, plan=plan, latest=new_latest,
                     evidence=updated.evidence, verdicts=updated.review_verdicts,
-                    run_deadline_monotonic=run_deadline_monotonic,
+                    run_deadline_monotonic=run_deadline_monotonic, excluded=excluded,
                 )
                 if not blocked:
                     return repaired, reviews, None, complete, updated

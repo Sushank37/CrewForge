@@ -29,7 +29,7 @@ from crewforge.schemas import (
     UsageMetrics,
 )
 from crewforge.storage.database import Database
-from tests.fake_provider import FakeProvider
+from tests.fake_provider import FakeProvider, with_document_audit_quotes
 
 
 @pytest.mark.asyncio
@@ -118,7 +118,7 @@ async def test_record_atoms_survive_schema_conflicts_and_are_audited(
     try:
         await db.initialize()
         runner = NetworkRunner(
-            provider=FakeProvider(handler=handler), database=db,
+            provider=FakeProvider(handler=with_document_audit_quotes(handler)), database=db,
             budget_manager=BudgetManager(db, settings), settings=settings,
         )
         result = await runner.run(
@@ -229,7 +229,7 @@ async def test_illustrative_math_repairs_undefined_binding_and_rejects_factual_r
     try:
         await db.initialize()
         runner = NetworkRunner(
-            provider=FakeProvider(handler=handler), database=db,
+            provider=FakeProvider(handler=with_document_audit_quotes(handler)), database=db,
             budget_manager=BudgetManager(db, settings), settings=settings,
         )
         result = await runner.run("Explain the square-root averaging update with a worked example.")
@@ -354,7 +354,7 @@ async def test_whole_answer_audit_requests_only_missing_atom(tmp_path):
     db = Database(settings.db_path)
     try:
         await db.initialize()
-        runner = NetworkRunner(provider=FakeProvider(handler=handler), database=db,
+        runner = NetworkRunner(provider=FakeProvider(handler=with_document_audit_quotes(handler)), database=db,
                                budget_manager=BudgetManager(db, settings), settings=settings)
         result = await runner.run(
             "Which requirements for using the borrowed gauge are valid, and what is missing?",
@@ -450,7 +450,7 @@ async def test_grouped_document_workers_run_concurrently_and_salvage(tmp_path, s
     try:
         await db.initialize()
         runner = NetworkRunner(
-            provider=ConcurrentProvider(handler=handler), database=db,
+            provider=ConcurrentProvider(handler=with_document_audit_quotes(handler)), database=db,
             budget_manager=BudgetManager(db, settings), settings=settings,
         )
         result = await runner.run(
@@ -538,7 +538,7 @@ async def test_review_chunk_failure_and_formatting_audit_keep_verified_content(t
     db = Database(settings.db_path)
     try:
         await db.initialize()
-        runner = NetworkRunner(provider=FakeProvider(handler=handler), database=db,
+        runner = NetworkRunner(provider=FakeProvider(handler=with_document_audit_quotes(handler)), database=db,
                                budget_manager=BudgetManager(db, settings), settings=settings)
         result = await runner.run(
             "Use the attached register. Explain which steps each location cleared.",
@@ -581,3 +581,89 @@ def test_record_citation_needs_exact_verified_parent(canonical):
     assert record_source(excerpt, {parent.evidence_id: parent}) == (
         "doc_1" if canonical else None
     )
+
+
+@pytest.mark.asyncio
+async def test_absent_quote_reopens_subrequirement_and_repairs_without_period(tmp_path):
+    settings = CrewForgeSettings(
+        _env_file=None, db_path=tmp_path / "quotes.sqlite",
+        enable_v7_collaboration=True, enable_compact_construction=True,
+        separate_review_dimensions=False, document_worker_max_partitions=1,
+    )
+    move = "The parcel may move."
+    missing = "Sera must sign the release"
+    reviewed = []
+
+    def handler(prompt, model):
+        if model is DocumentPlan:
+            return {"deliverables": ["Decide whether the parcel may move and who must sign."],
+                    "subrequirements": [["State whether movement is allowed.",
+                                         "Name the signer who must act."]]}
+        ctx = json.loads(prompt)
+        if model is DocumentReading:
+            if "missing_parts" in ctx:
+                assert ctx["missing_parts"] == {"deliv_1": ["Name the signer who must act."]}
+                parts = [(missing, [2])]
+            else:
+                parts = [(move + " The documents say that when the.", [1]),
+                         ("She holds the release.", [2])]
+            return {"findings": [{"answer": text, "passage_numbers": refs,
+                                  "deliverable_refs": ["deliv_1"]} for text, refs in parts]}
+        if model is DocumentReview:
+            return {"checks": [
+                {"claim": c["claim"], "supported": True, "covers": c["deliverables"]}
+                for c in ctx["claims"]
+            ]}
+        assert model is DocumentAnswerAudit
+        by_text = {a["text"]: a["claim_id"] for a in ctx["answer"]}
+        reviewed.append(set(by_text))
+        return {"safe": True, "complete": True, "reason": "Read the answer.",
+                "covered_deliverable_ids": ["deliv_1"],
+                "coverage_quotes": [
+                    {"subrequirement_id": "deliv_1.1", "claim_id": by_text[move], "quote": move},
+                    {"subrequirement_id": "deliv_1.2", "claim_id": by_text.get(missing, by_text[move]),
+                     "quote": missing},
+                ]}
+
+    db = Database(settings.db_path)
+    try:
+        await db.initialize()
+        runner = NetworkRunner(provider=FakeProvider(handler=handler), database=db,
+                               budget_manager=BudgetManager(db, settings), settings=settings)
+        result = await runner.run(
+            "Use the attached policy. Explain whether movement is allowed and who must sign.",
+            reference_documents=[ReferenceDocument(
+                doc_id="doc_1", source_ref="doc_1", title="Parcel policy",
+                content="The parcel may move. Sera must sign the release.",
+            )],
+        )
+        trace = await db.get_run_trace(result.run_id)
+    finally:
+        await db.close()
+    assert reviewed == [{move}, {move, missing}]
+    assert result.verification.answer_complete and missing in result.answer
+    assert "She holds" not in result.answer and "when the" not in result.answer
+    events = [e.payload for e in trace.events if e.event_type == "document_answer_audited"]
+    assert events[0]["open_subrequirements"] == {"deliv_1": ["Name the signer who must act."]}
+    assert not events[0]["complete"] and events[1]["complete"]
+    assert sum(e.event_type == "model_call_completed"
+               and e.payload.get("operation") == "document_coverage_repair"
+               for e in trace.events) == 1
+
+
+def test_record_prose_ignores_punctuation_as_semantic_requirement():
+    from crewforge.core.record_prose import (
+        unfinished_proposition,
+        unsupported_record_attribute,
+        without_trailing_fragment,
+    )
+
+    assert not unfinished_proposition("Sera must sign the release")
+    assert not unfinished_proposition("The order says which")
+    assert unfinished_proposition("The release was superseded when the.")
+    assert without_trailing_fragment("The release is valid. It applies if.") == (
+        "The release is valid."
+    )
+    assert unsupported_record_attribute("She approved it.", "Dara approved it.")
+    assert unsupported_record_attribute("Dara is an engineer.", "Dara is a courier.")
+    assert not unsupported_record_attribute("Dara is a courier.", "Dara is a courier.")

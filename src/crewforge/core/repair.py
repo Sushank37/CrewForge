@@ -259,8 +259,9 @@ class TargetedRepairEngine:
             return False
         if trace is None or not (passages := _source_passages(trace.evidence)):
             return False
+        operation = "document_coverage_repair" if audit_missing else "document_atom_repair"
         if any(e.event_type == "budget_reserved"
-               and e.payload.get("operation") == "document_atom_repair" for e in trace.events):
+               and e.payload.get("operation") == operation for e in trace.events):
             return False
         covered = reviewed_deliverables(plan, trace.claims, trace.review_verdicts)
         completed = {t.task_ref: t.task_id for t in tasks.values()
@@ -300,11 +301,12 @@ class TargetedRepairEngine:
         }, ensure_ascii=False)
         try:
             response = await self._executor.execute_structured(
-                run_id=run_id, actor="lead", operation="document_atom_repair",
+                run_id=run_id, actor="lead", operation=operation,
                 prompt=prompt, response_model=DocumentReading, reserve_calls_after=2,
                 system_prompt="Propose only the missing or corrected propositions. Preserve "
                 "the approved atoms. Use one complete sentence per finding and cite the "
-                "numbered passages for the rule and its application. Fix only listed defects.",
+                "numbered passages for the rule and its application. Name people. Use only "
+                "personal descriptions stated in the cited records. Fix only listed defects.",
                 run_deadline_monotonic=run_deadline_monotonic,
             )
         except (BudgetError, ProviderError, RunDeadlineExceededError):
@@ -317,7 +319,7 @@ class TargetedRepairEngine:
             message="Filtered the proposed repair atoms against their assigned deliverables.",
             payload={"proposed": len(response.parsed.findings),
                      "retained": sum(bool(c.requirement_refs) for c in output.claims),
-                     "gaps": output.missing_information},
+                     "gaps": output.missing_information, "raw_output": response.raw_text},
         ))
         _, claims, _ = await self._ledger.record_specialist_outputs(
             run_id=run_id, agent_id="lead", task_id=None, original_prompt=original_prompt,

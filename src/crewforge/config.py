@@ -301,7 +301,7 @@ class CrewForgeSettings(BaseSettings):
             "coverage_review", "document_answer_audit",
         }:
             override = self.review_max_output_tokens
-        elif operation in {"revision", "document_atom_repair"}:
+        elif operation in {"revision", "document_atom_repair", "document_coverage_repair"}:
             override = self.revision_max_output_tokens
         elif operation == "synthesis":
             override = self.synthesis_max_output_tokens

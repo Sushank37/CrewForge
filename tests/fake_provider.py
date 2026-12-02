@@ -282,3 +282,29 @@ class ChecklistFixtureProvider(FakeProvider):
 
     def __init__(self, *, handler=None, **kwargs):
         super().__init__(handler=checklist_fixture(handler) if handler else None, **kwargs)
+
+
+def with_document_audit_quotes(handler):
+    """Give legacy scripted audits explicit quote evidence for their declared coverages."""
+    import json
+
+    def wrapped(prompt, schema):
+        output = handler(prompt, schema)
+        if getattr(schema, "__name__", "") != "DocumentAnswerAudit":
+            return output
+        parsed = json.loads(output) if isinstance(output, str) else output
+        if not isinstance(parsed, dict) or "coverage_quotes" in parsed:
+            return output
+        context = json.loads(prompt)
+        quotes = []
+        for ref in parsed.get("covered_deliverable_ids", []):
+            claim = next((atom for atom in context["answer"] if ref in atom["deliverables"]), None)
+            if claim:
+                quotes.extend({
+                    "subrequirement_id": identifier, "claim_id": claim["claim_id"],
+                    "quote": claim["text"],
+                } for identifier in context["subrequirements"][ref])
+        parsed["coverage_quotes"] = quotes
+        return json.dumps(parsed) if isinstance(output, str) else parsed
+
+    return wrapped

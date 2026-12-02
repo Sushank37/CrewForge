@@ -100,6 +100,10 @@ class DocumentPlan(BaseModel):
         strip_whitespace=True, min_length=1, max_length=600,
     )]] = Field(min_length=1, max_length=8)
 
+    subrequirements: list[list[Annotated[str, StringConstraints(
+        strip_whitespace=True, min_length=1, max_length=400,
+    )]]] = Field(default_factory=list, max_length=8)
+
     def materialize(self, max_partitions: int = 1) -> PlannerOutput:
         count = min(max_partitions, len(self.deliverables))
         width, extra = divmod(len(self.deliverables), count)
@@ -114,10 +118,16 @@ class DocumentPlan(BaseModel):
                          for text in self.deliverables[start:stop]],
             ))
             start = stop
-        return AssignmentPlan(
+        plan = AssignmentPlan(
             goal="Reconcile the supplied records and answer the request",
             assignments=assignments,
         ).materialize()
+        if self.subrequirements and len(self.subrequirements) != len(self.deliverables):
+            raise PlanValidationError(["Supply one ordered subrequirement array per deliverable."])
+        for index, item in enumerate(plan.deliverables or []):
+            parts = self.subrequirements[index] if self.subrequirements else [item.text]
+            item.subrequirements = list(dict.fromkeys(parts or [item.text]))
+        return plan
 
 
 def validate_and_materialize_plan(
@@ -354,7 +364,12 @@ class LeadPlanner:
                 "decisions, prerequisites, and explanations. Include "
                 "evidence attribution in the same deliverable as each conclusion. Do not list "
                 "document-by-document reading steps, policies, source names, or proposed answers. "
-                "Do not create a separate citation deliverable; citations accompany each finding."
+                "Do not create a separate citation deliverable; citations accompany each finding. "
+                "For each deliverable provide a corresponding ordered array in subrequirements. "
+                "Split compound obligations into independently quotable checks, including exactly "
+                "which action, actor, eligibility, conditions, and conflicts the request asks for. "
+                "For next actions separately ask who must act, what must be done, and under what "
+                "conditions it counts. Do not supply the answer in the checklist."
             )
         planner_prompt = build_planner_user_prompt(user_prompt)
 

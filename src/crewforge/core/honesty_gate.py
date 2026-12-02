@@ -1152,8 +1152,9 @@ class HonestyGate:
                         if detail.get("grounded") and detail.get("resolved_id")
                         and "value" in detail
                     )
+                    label = "Example: " if is_illustrative(rec) else ""
                     workings.append(
-                        f"- `{rec.expression}` = {rec.computed_result} {rec.units} "
+                        f"- {label}`{rec.expression}` = {rec.computed_result} {rec.units} "
                         f"({bindings or 'see source references'})."
                     )
                 if citations:
