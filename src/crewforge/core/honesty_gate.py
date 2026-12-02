@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 from graphlib import CycleError, TopologicalSorter
 from typing import Any, Literal
 
+from crewforge.core.draft_arithmetic import displayed_approximation_agrees
 from crewforge.core.requirements import claim_addresses_kind, reviewed_deliverables
 from crewforge.core.retrieval import record_source
 from crewforge.schemas import (
@@ -166,6 +167,7 @@ class HonestyGate:
         is_partial_run: bool,
         answer_audit_block: str | None = None,
         answer_audit_complete: bool | None = None,
+        allow_advisory_calculations: bool = False,
     ) -> HonestyGateResult:
         """Audit structured synthesis against persisted claims, tools, and verdicts."""
         all_claims = [c for c in all_claims if c.run_id == run_id]
@@ -223,7 +225,8 @@ class HonestyGate:
             and claim.verification_status in _APPROVED_VERIFICATION_STATES
             and (reviews := verdicts_by_key.get((claim.claim_id, claim.version)))
             and all(v.decision == ReviewDecision.APPROVE
-                    and v.reviewer_id != claim.author_agent_id for v in reviews)
+                    and v.reviewer_id != claim.author_agent_id
+                    and v.review_dimension != "draft_reviewed_illustration" for v in reviews)
             for tid in claim.tool_execution_ids
             if tool_owners.get(tid) == claim
             and tid in tool_by_id and make_tool_target(tool_by_id[tid]).is_trusted
@@ -245,6 +248,44 @@ class HonestyGate:
                     and matches_search_record(record, claim)
                 )
                 for tid in claim.tool_execution_ids
+            )
+
+        def _advisory_calculation(claim: Claim, segment_type: str | None) -> bool:
+            # These are terminal answer statements. Do not add them to trusted
+            # calculations, trusted numbers, or the arithmetic premise graph.
+            if (
+                not allow_advisory_calculations or segment_type not in {None, "accepted_claim"}
+                or claim.category != ClaimCategory.COMPUTATION or claim.premise_refs
+                or claim.depends_on_claim_ids
+            ):
+                return False
+            reviewed = {
+                v.review_dimension for v in verdicts_by_key.get((claim.claim_id, claim.version), [])
+                if v.decision == ReviewDecision.APPROVE and v.reviewer_id != claim.author_agent_id
+            }
+            records = [tool_by_id[tid] for tid in claim.tool_execution_ids
+                       if tid in tool_by_id and tool_owners.get(tid) == claim]
+            if len(records) != len(claim.tool_execution_ids):
+                return False
+            if "draft_reviewed_illustration" in reviewed:
+                return claim.statement.startswith("Example:") and not claim.evidence_ids and all(
+                    all(ref == "illustrative" for ref in rec.input_provenance_refs.values())
+                    and (not rec.success or rec.matches_proposed is not False
+                         or displayed_approximation_agrees(
+                             claim.statement, rec.proposed_result, rec.computed_result,
+                         ))
+                    for rec in records
+                )
+            return "draft_recomputed_approximation" in reviewed and any(
+                rec.success and rec.inputs_grounded and not rec.has_ungrounded_literals
+                and rec.matches_proposed is False and not is_illustrative(rec)
+                and displayed_approximation_agrees(
+                    claim.statement, rec.proposed_result, rec.computed_result,
+                )
+                and not arithmetic_lineage_issue(
+                    rec, tool_by_id, latest_by_id, tool_owners, require_reviewed_sources=True,
+                )
+                for rec in records
             )
 
         def _arithmetic_premises_current(claim: Claim) -> bool:
@@ -469,7 +510,8 @@ class HonestyGate:
                         if tid in tool_by_id and is_illustrative(tool_by_id[tid])]
             if examples and (
                 latest.category != ClaimCategory.COMPUTATION
-                or any(not example_matches_statement(t, latest.statement) for t in examples)
+                or (any(not example_matches_statement(t, latest.statement) for t in examples)
+                    and not _advisory_calculation(latest, expected_segment_type))
                 or expected_segment_type == "recommendation"
             ):
                 return None, "Illustrations need matching values in a labelled example."
@@ -512,6 +554,7 @@ class HonestyGate:
                 if (
                     latest.category == ClaimCategory.COMPUTATION
                     and not _has_verified_computation(latest)
+                    and not _advisory_calculation(latest, expected_segment_type)
                 ):
                     return (
                         None,

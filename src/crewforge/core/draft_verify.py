@@ -172,6 +172,7 @@ class CheckedAtom:
     outcome: DeterministicOutcome
     diagnostic: str | None = None
     release_prerequisite_missing: bool = False
+    advisory_dimension: str | None = None
     failure: str | None = None
     coverage_quotes: tuple[tuple[str, str], ...] = ()
     checker_fault: bool = False
@@ -222,11 +223,15 @@ def _draft_offset(source: str, text: str) -> int:
 class DraftVerifyPipeline:
     """Use the production executor, ledger, and final release authority."""
 
-    def __init__(self, *, executor: ModelExecutor, database: Database, ledger: ClaimLedger):
+    def __init__(
+        self, *, executor: ModelExecutor, database: Database, ledger: ClaimLedger,
+        mode: Literal["advisory", "strict"] = "strict",
+    ):
         self.executor = executor
         self.db = database
         self.ledger = ledger
         self.gate = HonestyGate(database)
+        self.mode = mode
 
     async def run(
         self, run_id: str, prompt: str, evidence: list[Evidence], deadline: float,
@@ -423,7 +428,14 @@ class DraftVerifyPipeline:
                         "a stopping condition or a check does not fulfill the check-or-stop item. "
                         "Return one check per index. "
                         "Assess the checker diagnostic independently. A diagnostic verdict cannot "
-                        "replace evidence or a successful arithmetic check.",
+                        + (
+                            "replace factual evidence. For an unverifiable Example, "
+                            "independently recompute every displayed "
+                            "step. Approve only truly hypothetical inputs and correct arithmetic. "
+                            "Explain the actual calculation in your reason."
+                            if self.mode == "advisory" else
+                            "replace evidence or a successful arithmetic check."
+                        ),
                         {**context, "requirements": targets,
                          "claims": [c for c in claims if c["index"] in selected]},
                         reserve=later if operation == "draft_review_conflicts" else 0,
@@ -462,7 +474,7 @@ class DraftVerifyPipeline:
                                     ReviewDecision.UNRESOLVED)
                         await self._verdict(atom, reviewer_id, decision, atom.failure)
                         continue
-                    if atom.release_prerequisite_missing:
+                    if atom.release_prerequisite_missing and atom.advisory_dimension is None:
                         atom.failure = (
                             f"Review supported the text, but release requires "
                             f"verified evidence or arithmetic: {atom.diagnostic}"
@@ -476,7 +488,10 @@ class DraftVerifyPipeline:
                         and item.quote == item.quote.strip()
                         and item.quote in atom.claim.statement and item.quote in atom.source
                     ))
-                    await self._verdict(atom, reviewer_id, ReviewDecision.APPROVE, verdict.reason)
+                    await self._verdict(
+                        atom, reviewer_id, ReviewDecision.APPROVE, verdict.reason,
+                        dimension=atom.advisory_dimension or "draft_verification",
+                    )
 
         if draft:
             active = await extract([(0, draft.answer)], 0)
@@ -548,6 +563,7 @@ class DraftVerifyPipeline:
             tool_executions=trace.tool_executions, verdicts=trace.review_verdicts,
             incomplete_tasks=[], extra_assumptions=[], extra_missing=[], uncertainties=[],
             is_partial_run=False, answer_audit_complete=bool(approved) and not pending,
+            allow_advisory_calculations=self.mode == "advisory",
         )
         assert outcome.gate_record is not None
         await self.db.transition_task(
@@ -560,6 +576,7 @@ class DraftVerifyPipeline:
             f"{sum(classes.values())} claims checked; "
             f"{sum(deterministic_failures.values())} deterministic rejections; "
             f"{sum(reviewer_counts.values())} reviewer outcomes; {repair_loops} repair loops.",
+            verification_mode=self.mode,
             claims_by_class=dict(classes), deterministic_outcomes=dict(outcome_counts),
             deterministic_rejections=dict(deterministic_failures),
             deterministic_unverifiable=dict(unverifiable_reasons),
@@ -668,6 +685,7 @@ class DraftVerifyPipeline:
             else:
                 needs_proof = True
                 diagnostic = diagnostic or "No verified evidence contains the extracted quotation."
+        advisory_dimension = None
         if outcome != "disproved" and atom.claim_class == "computed":
             needs_proof = True
             if tools:
@@ -684,6 +702,8 @@ class DraftVerifyPipeline:
                     text, record.proposed_result, record.computed_result,
                 ):
                     diagnostic = "The displayed approximation needs an explicit rounding check."
+                    if self.mode == "advisory" and not is_illustrative(record):
+                        advisory_dimension = "draft_recomputed_approximation"
                 elif record.matches_proposed is False:
                     diagnostic = (
                         f"Grounded arithmetic recomputed {record.computed_result}, "
@@ -697,13 +717,28 @@ class DraftVerifyPipeline:
                 else:
                     outcome = "verified"
                     needs_proof = False
+        if (
+            self.mode == "advisory" and outcome == "unverifiable" and needs_proof
+            and atom.claim_class == "computed" and text.startswith("Example:") and not passages
+            and not links and not structural_gap and re.search(r"\d", text)
+            and (not atom.computation or all(
+                b.provenance_ref == "illustrative" for b in atom.computation.variable_bindings
+            ))
+            and all(not rec.success or rec.matches_proposed is not False
+                    or displayed_approximation_agrees(
+                        text, rec.proposed_result, rec.computed_result,
+                    ) for rec in tools)
+        ):
+            advisory_dimension = "draft_reviewed_illustration"
         if structural_gap and outcome != "disproved":
+            advisory_dimension = None
             outcome = "unverifiable"
             diagnostic = structural_gap
             needs_proof = True
         checked = CheckedAtom(
             claim=claim, atom=atom, position=position, source=source, outcome=outcome,
             diagnostic=diagnostic, release_prerequisite_missing=needs_proof,
+            advisory_dimension=advisory_dimension,
             failure=diagnostic if outcome == "disproved" else None,
         )
         if checked.failure:
@@ -723,8 +758,10 @@ class DraftVerifyPipeline:
             ClaimCategory.GIVEN_FACT: VerificationStatus.PROVENANCE_VALIDATED,
         }
         verification = (
-            states.get(claim.category, VerificationStatus.INDEPENDENTLY_REVIEWED_INFERENCE)
-            if approved else VerificationStatus.UNSUPPORTED
+            (
+                VerificationStatus.INDEPENDENTLY_REVIEWED_INFERENCE if atom.advisory_dimension
+                else states.get(claim.category, VerificationStatus.INDEPENDENTLY_REVIEWED_INFERENCE)
+            ) if approved else VerificationStatus.UNSUPPORTED
         )
         await self.db.insert_review_verdict(ReviewVerdict(
             run_id=claim.run_id, claim_id=claim.claim_id, claim_version=1,

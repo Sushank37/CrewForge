@@ -541,6 +541,7 @@ class NetworkRunner:
                     raise ValueError("Draft verification requires a model-call cap of 16 or fewer.")
                 gate = await DraftVerifyPipeline(
                     executor=self._executor, database=self._db, ledger=self._ledger,
+                    mode=self._settings.draft_verify_mode,
                 ).run(resolved_run_id, cleaned_prompt, ingested_docs, run_deadline_monotonic)
                 assert gate.gate_record is not None
                 trace = await self._db.get_run_trace(resolved_run_id)

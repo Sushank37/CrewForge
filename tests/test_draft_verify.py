@@ -510,3 +510,97 @@ def test_replay_every_archived_arithmetic_parser_failure():
         if current.success:
             decoded.append(current.matches_proposed)
     assert len(decoded) >= 12 and all(decoded)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["strict", "advisory"])
+async def test_mode_preserves_disproof_and_allows_reviewed_examples(tmp_path, mode):
+    method = "Group the values and multiply to get the total."
+    example = "Example: Three rows of 5 have 15 items."
+    wrong = "Example: Three rows of 5 have 16 items."
+    empirical = "The building has 31 seats after expansion."
+
+    def handler(prompt, schema):
+        ctx = json.loads(prompt)
+        if schema is DraftOutput:
+            return {"answer": "\n".join((method, example, wrong, empirical)),
+                    "requirements": ["Explain the method", "Demonstrate it"]}
+        if schema is DraftExtraction:
+            return {"claims": [
+                {"text": method, "claim_class": "general_knowledge"},
+                {"text": example, "claim_class": "computed",
+                 "computation": {"expression": "3 rows times five", "proposed_result": "15"}},
+                {"text": wrong, "claim_class": "computed", "computation": {
+                    "expression": "rows * per_row", "proposed_result": "16",
+                    "variable_bindings": [
+                        {"name": "rows", "value": 3, "provenance_ref": "illustrative"},
+                        {"name": "per_row", "value": 5, "provenance_ref": "illustrative"},
+                    ],
+                }},
+                {"text": empirical, "claim_class": "computed"},
+            ]}
+        if schema is DraftReview:
+            claims = ctx["claims"]
+            assert wrong not in [c["text"] for c in claims]
+            checks = []
+            for c in claims:
+                verdict = approval(c["index"], c["text"],
+                                   "deliv_1" if c["text"] == method else "deliv_2")
+                if c["text"] == example:
+                    assert c["deterministic_outcome"] == "unverifiable"
+                    verdict["reason"] = "The invented example is correct because 3 times 5 is 15."
+                checks.append(verdict)
+            return {"checks": checks}
+        assert schema is DraftRepair
+        return {"changes": []}
+
+    result, trace = await run_case(
+        tmp_path, handler, "Describe the method.", draft_verify_mode=mode,
+    )
+    assert method in result.answer and wrong not in result.answer and empirical not in result.answer
+    assert (example in result.answer) == (mode == "advisory")
+    assert result.status.value == ("completed" if mode == "advisory" else "partial")
+    summary = next(e.payload for e in trace.events if e.event_type == "draft_verify_summary")
+    assert summary["verification_mode"] == mode
+    assert summary["deterministic_outcomes"]["disproved"] == 1
+
+
+def test_config_selects_advisory_from_environment(monkeypatch):
+    assert CrewForgeSettings(_env_file=None).draft_verify_mode == "strict"
+    monkeypatch.setenv("CREWFORGE_DRAFT_VERIFY_MODE", "advisory")
+    assert CrewForgeSettings(_env_file=None).draft_verify_mode == "advisory"
+
+
+@pytest.mark.asyncio
+async def test_advisory_checks_grounded_approximation_again_at_the_gate(tmp_path):
+    text = "The share per container is about 3.17 liters."
+
+    def handler(prompt, schema):
+        ctx = json.loads(prompt)
+        if schema is DraftOutput:
+            return {"answer": text, "requirements": ["Give the share per container"]}
+        if schema is DraftExtraction:
+            return {"claims": [{"text": text, "claim_class": "computed", "computation": {
+                "expression": "total / containers", "proposed_result": "3.17",
+                "variable_bindings": [
+                    {"name": "total", "value": 19, "provenance_ref": "user_prompt"},
+                    {"name": "containers", "value": 6, "provenance_ref": "user_prompt"},
+                ],
+            }}]}
+        if schema is DraftReview:
+            c, = ctx["claims"]
+            assert c["deterministic_outcome"] == "unverifiable"
+            verdict = approval(1, text)
+            verdict["reason"] = "The supplied 19 divided by 6 rounds to 3.17."
+            return {"checks": [verdict]}
+        assert schema is DraftRepair
+        return {"changes": []}
+
+    result, trace = await run_case(
+        tmp_path, handler, "Divide 19 liters evenly into 6 containers.",
+        draft_verify_mode="advisory",
+    )
+    assert trace.tool_executions[0].inputs_grounded
+    assert trace.tool_executions[0].matches_proposed is False
+    assert text in result.answer and result.status.value == "completed"
+    assert trace.review_verdicts[0].review_dimension == "draft_recomputed_approximation"
