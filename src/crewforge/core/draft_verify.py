@@ -37,12 +37,15 @@ from crewforge.core.draft_text import (
     exact_passage_quotes,
     explicit_request_items,
     external_frequency_claim,
+    iteration_boundary_needed,
+    listed_calculation_items,
     make_self_contained,
     quotation_missing,
     request_items,
     resolve_literal_citation,
     spans_record_boundary,
     split_draft,
+    unattributed_steps,
 )
 from crewforge.core.executor import ModelExecutor, RunDeadlineExceededError
 from crewforge.core.honesty_gate import HonestyGate, HonestyGateResult
@@ -159,6 +162,7 @@ class DraftCheck(BaseModel):
     passage_citations: list[PassageCitation] = Field(default_factory=list, max_length=12)
     world_knowledge_confirmed: bool = False
     objection_basis: Literal["affirmative", "uncertain"] | None = None
+    boundary_check: str | None = None
     essential_to: list[str] = Field(default_factory=list, max_length=24)
 
     @model_validator(mode="before")
@@ -180,6 +184,8 @@ class DraftCheck(BaseModel):
             if not isinstance(data.get(field), list):
                 data[field] = []
         data["essential_to"] = [r for r in data["essential_to"] if isinstance(r, str)][:24]
+        if not isinstance(data.get("boundary_check"), str):
+            data["boundary_check"] = None
         data["world_knowledge_confirmed"] = data.get("world_knowledge_confirmed") is True
         data = _valid_items(data, "coverage", DraftQuote, 24)
         return _valid_items(data, "passage_citations", PassageCitation, 12)
@@ -389,8 +395,13 @@ class DraftVerifyPipeline:
         draft_source = "claims_first_drafter"
         if self.single_draft and self.max_calls >= 1:
             draft_source = "single_agent_equivalent"
+            instruction = BASELINE_SYSTEM_PROMPT
+            if self.affirmative and mandatory:
+                draft_source = "team_how_to_drafter"
+                instruction += (" For how-to requests, include a concrete worked example with "
+                                "the arithmetic shown step by step, and say how to check or stop.")
             response = await generate(
-                "draft_answer", DRAFTER, BaselineModelOutput, BASELINE_SYSTEM_PROMPT,
+                "draft_answer", DRAFTER, BaselineModelOutput, instruction,
                 baseline_first_prompt(prompt, evidence),
                 attempts=min(2, self.max_calls) if self.affirmative else 1,
                 until=initial_deadline,
@@ -474,6 +485,9 @@ class DraftVerifyPipeline:
             draft = response.parsed if response else None
         draft_items = [item.strip() for item in draft.requirements if item.strip()] if draft else []
         requirements = list(dict.fromkeys([*mandatory, *draft_items]))
+        if self.affirmative:
+            components = [c for item in requirements for c in listed_calculation_items(item)]
+            requirements = list(dict.fromkeys([*requirements, *components])) or [prompt]
         if not requirements and not self.affirmative:
             requirements = [prompt]
         requirements = [r if len(r) <= 600 else f"Requested outcome {i}"
@@ -545,6 +559,12 @@ class DraftVerifyPipeline:
                     tuple(item.excerpt for item in evidence),
                 )
                 output.append(checked)
+            if self.affirmative:
+                for checked in output:
+                    if iteration_boundary_needed(checked.claim.statement):
+                        await event("draft_math_boundary_flagged", "Deterministic claim checker",
+                                    "Iteration claim needs an independent boundary check.",
+                                    claim_id=checked.claim.claim_id)
             outcome_counts.update(atom.outcome for atom in output)
             deterministic_failures.update(
                 atom.diagnostic for atom in output if atom.outcome == "disproved"
@@ -597,6 +617,8 @@ class DraftVerifyPipeline:
                      "passages": a.atom.passages, "quote": a.atom.quote,
                      "passage_citations": [c.model_dump() for c in a.atom.passage_citations],
                      "document_refs": a.atom.document_refs,
+                     "needs_boundary_check": self.affirmative and iteration_boundary_needed(
+                         a.claim.statement),
                      "deterministic_outcome": a.outcome, "checker_diagnostic": a.diagnostic}
                     for i, a in indexed.items() if i in selected
                 ]
@@ -622,7 +644,12 @@ class DraftVerifyPipeline:
                     "Keep reasons brief and give one verdict per index. "
                     + (
                         "For a mathematical assertion, test a boundary case or counterexample, "
-                        "including sign, zero, and branch conditions when applicable. Object "
+                        "including sign, zero, and branch conditions when applicable. For a "
+                        "flagged iteration, return boundary_check describing an actual boundary or "
+                        "counterexample tested and its result. Reject universal guarantees "
+                        "without the conditions that make them true. For requested derived "
+                        "quantities endorse the workings only if the quotes show the inputs "
+                        "and their relationship, not merely the final value. Object "
                         "when the test fails. For an assignment of a duty to a person or role, "
                         "check for a record assigning that action to that actor. Object if the "
                         "source only requires an outcome. For each unsupported verdict, distinguish"
@@ -678,6 +705,15 @@ class DraftVerifyPipeline:
                     checks.update(resolved)
                 for index, atom in indexed.items():
                     verdict = checks.get(index)
+                    if (self.affirmative and verdict and verdict.verdict == "supported"
+                            and iteration_boundary_needed(atom.claim.statement)
+                            and not (verdict.boundary_check or "").strip()):
+                        atom.failure = "Independent review did not test the iteration's boundaries."
+                        atom.review_state = "unchecked_boundary"
+                        await self._verdict(atom, reviewer_id, ReviewDecision.UNRESOLVED,
+                                            atom.failure)
+                        reviewer_counts["unchecked_boundary"] += 1
+                        continue
                     reviewer_counts[verdict.verdict if verdict else "missing"] += 1
                     atom.review_state = verdict.verdict if verdict else None
                     if self.affirmative and verdict:
@@ -865,7 +901,7 @@ class DraftVerifyPipeline:
             failed = {
                 a.claim.claim_id: a for a in active if a.failure and not a.checker_fault
                 and (not self.affirmative or a.outcome == "disproved"
-                     or a.review_state in {"unsupported", "contradicted"})
+                     or a.review_state in {"unsupported", "contradicted", "unchecked_boundary"})
             }
             missing = gaps()
             if example_attempted:
@@ -1008,13 +1044,20 @@ class DraftVerifyPipeline:
                     atom.failure
                     if atom.review_state == "unsupported" and atom.affirmative_objection else None
                 )
+                steps = unattributed_steps(span.text, objection) if pending and objection else None
+                boundary_gap = atom.review_state == "unchecked_boundary"
                 decision = affirmative_decision(
                     raw_draft[span.start:span.end],
                     repaired=revised_text if verified_repair else None,
-                    rewrite=atom.claim.statement if atom.claim.statement != span.text else None,
-                    objection=objection,
+                    rewrite=steps or (atom.claim.statement
+                                      if atom.claim.statement != span.text else None),
+                    objection=objection or (atom.failure if boundary_gap else None),
                     hard_block=atom.outcome == "disproved" or atom.reviewer_disproved,
-                    complete_without=not any(ref in pending for ref in atom.essential_to),
+                    complete_without=not (steps or boundary_gap or any(
+                        ref in pending for ref in atom.essential_to
+                    ) or any(p.requirement in pending and any(
+                        q in atom.claim.statement for q in p.quotes
+                    ) for p in joint_proofs)),
                     needs_confirmation=external_frequency_claim(
                         atom.claim.statement, prompt + "\n" + record_context,
                     ),
@@ -1053,11 +1096,11 @@ class DraftVerifyPipeline:
                                  "after": replacement, "reason": atom.failure})
                 if decision.disposition == "marked_unverified":
                     notes.append({
-                        "claim_id": atom.claim.claim_id, "statement": atom.claim.statement,
-                        "reason": objection or "Independent verification objected.",
+                        "claim_id": atom.claim.claim_id, "statement": steps or atom.claim.statement,
+                        "reason": objection or atom.failure or "Independent verification objected.",
                     })
                 if atom.claim.claim_id not in outcome.referenced_claim_ids:
-                    unchecked.append({"claim_id": atom.claim.claim_id,
+                    unchecked.append({"position": idx, "claim_id": atom.claim.claim_id,
                                       "disposition": decision.disposition,
                                       "review_state": atom.review_state,
                                       "reason": atom.failure})
@@ -1090,8 +1133,11 @@ class DraftVerifyPipeline:
                 )
             ]
             visible_verified.update(p.requirement for p in visible_proofs)
+            unresolved_release = [u for u in unchecked
+                                  if replacements.get(u["position"], True) != ""
+                                  and u.get("disposition") not in {"removed", "repaired"}]
             outcome = self.gate.present_affirmative_draft(
-                outcome, answer=answer, notes=notes,
+                outcome, answer=answer, notes=notes, unchecked=len(unresolved_release),
                 missing_quotes={f"req_{i}" for i, ref in enumerate(targets, 1)
                                 if ref not in visible_verified},
             )
@@ -1156,6 +1202,7 @@ class DraftVerifyPipeline:
             f"{sum(deterministic_failures.values())} deterministic rejections; "
             f"{sum(reviewer_counts.values())} reviewer outcomes; {repair_loops} repair loops.",
             verification_mode=self.mode, interruptions=interruptions,
+            status_reasons=outcome.missing_information,
             claims_by_class=dict(classes), deterministic_outcomes=dict(outcome_counts),
             deterministic_rejections=dict(deterministic_failures),
             deterministic_unverifiable=dict(unverifiable_reasons),

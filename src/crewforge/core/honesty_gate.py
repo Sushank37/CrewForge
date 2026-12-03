@@ -1463,37 +1463,49 @@ class HonestyGate:
     @staticmethod
     def present_affirmative_draft(
         outcome: HonestyGateResult, *, answer: str, notes: list[dict[str, str]],
-        missing_quotes: set[str],
+        missing_quotes: set[str], unchecked: int = 0,
     ) -> HonestyGateResult:
         """Present the edited draft without granting independent-verification lineage."""
         text = answer or "I could not release a draft claim without a known objection."
         outcome.rendered_answer = outcome.conversational_answer = text
         outcome.unverified_statements = notes
-        outcome.answer_status = "completed_with_unverified" if notes else "completed"
-        if missing_quotes:
-            summary = outcome.verification
-            statuses = [
-                item.model_copy(update={
-                    "status": "missing", "verified_deliverable_refs": [], "linked_claim_refs": [],
-                    "rationale": "No independently confirmed quote set survives in the release.",
-                }) if item.requirement_id in missing_quotes and item.status == "answered" else item
-                for item in summary.requirement_statuses
-            ]
-            answered = sum(item.status == "answered" for item in statuses)
-            partial = sum(item.status == "partially_answered" for item in statuses)
-            outcome.verification = summary.model_copy(update={
-                "answer_complete": False, "requirement_statuses": statuses,
-                "requirements_answered": answered,
-                "requirements_partial": partial,
-                "requirements_missing": sum(item.status == "missing" for item in statuses),
-                "requirement_coverage": (answered + 0.5 * partial) / max(1, len(statuses)),
+        summary = outcome.verification
+        statuses = [
+            item.model_copy(update={
+                "status": "missing", "verified_deliverable_refs": [], "linked_claim_refs": [],
+                "rationale": "No independently confirmed quote set survives in the release.",
+            }) if item.requirement_id in missing_quotes else item
+            for item in summary.requirement_statuses
+        ]
+        reasons = [f"{item.text} — {item.rationale}" for item in statuses
+                   if item.status != "answered"]
+        if not statuses:
+            reasons.append("No verified requirement checklist was available.")
+        if unchecked:
+            reasons.append(f"{unchecked} released statement(s) lack independent support.")
+        if notes:
+            reasons.append("The release contains explicitly unverified statements.")
+        full = bool(not reasons and not missing_quotes and answer and outcome.gate_record
+                    and outcome.gate_record.release_mode == "full" and summary.answer_complete)
+        outcome.answer_status = "completed" if full else "completed_with_unverified"
+        if not full and not reasons:
+            reasons.append("The Honesty Gate did not confirm full release.")
+        outcome.missing_information = list(dict.fromkeys([*outcome.missing_information, *reasons]))
+        answered = sum(item.status == "answered" for item in statuses)
+        partial = sum(item.status == "partially_answered" for item in statuses)
+        outcome.verification = summary.model_copy(update={
+            "answer_complete": full, "requirement_statuses": statuses,
+            "requirements_answered": answered, "requirements_partial": partial,
+            "requirements_missing": sum(item.status == "missing" for item in statuses),
+            "requirements_unresolved": sum(item.status == "unresolved" for item in statuses),
+            "requirement_coverage": (answered + 0.5 * partial) / max(1, len(statuses)),
+        })
+        if outcome.gate_record:
+            outcome.gate_record = outcome.gate_record.model_copy(update={
+                "verification_summary": outcome.verification,
+                "release_mode": "partial" if not full and outcome.gate_record.release_mode == "full"
+                else outcome.gate_record.release_mode,
             })
-            if outcome.gate_record:
-                outcome.gate_record = outcome.gate_record.model_copy(update={
-                    "verification_summary": outcome.verification,
-                    "release_mode": "partial" if outcome.gate_record.release_mode == "full"
-                    else outcome.gate_record.release_mode,
-                })
         return outcome
 
     async def persist_decision(self, gate_record: HonestyGateRecord) -> None:

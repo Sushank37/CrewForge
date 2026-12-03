@@ -561,9 +561,9 @@ class NetworkRunner:
                     provider=self._provider.provider_name, model=self._provider.model_name,
                     returned_model=models[-1] if models else None,
                     status=(RunStatus.COMPLETED if (
-                        gate.gate_record.release_mode == "full"
-                        or (self._settings.draft_verify_strategy == "affirmative_draft"
-                            and gate.answer_status == "completed")
+                        gate.answer_status == "completed"
+                        if self._settings.draft_verify_strategy == "affirmative_draft"
+                        else gate.gate_record.release_mode == "full"
                     ) else RunStatus.PARTIAL),
                     answer=gate.rendered_answer, conversational_answer=gate.conversational_answer,
                     answer_status=gate.answer_status,

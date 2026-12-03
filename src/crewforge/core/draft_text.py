@@ -455,3 +455,35 @@ def clean_record_citations(text: str, sources: set[str], names: dict[str, str]) 
     legend = [f"[{ref}] {names[ref]}" for ref in sorted(sources & used)
               if names.get(ref) and names[ref] != ref]
     return text + ("\n\nSources\n" + "\n".join(legend) if legend else "")
+
+
+def listed_calculation_items(request: str) -> list[str]:
+    """Expand an explicit comma-separated request to show or calculate several quantities."""
+    match = re.fullmatch(r"(?:show|calculate|compute)\s+(.+?)\s*[.?!]?", request, re.I)
+    if not match or "," not in match[1] or not re.search(r"\band\b", match[1], re.I):
+        return []
+    names = [n.strip() for n in re.split(r",\s*(?:and\s+)?|\s+and\s+", match[1])]
+    if any(not n or len(n.split()) > 8 for n in names):
+        return []
+    return [f"Show {name}, including its inputs and calculation if derived." for name in names]
+
+
+def iteration_boundary_needed(text: str) -> bool:
+    """A review flag, never a mathematical disproof."""
+    iterative = re.search(r"\b(?:iterat\w*|converg\w*|repeatedly|updates?)\b", text, re.I)
+    generalization = re.search(r"\b(?:every|always|any|improv\w*|for a number)\b", text, re.I)
+    return bool(iterative and generalization)
+
+
+def unattributed_steps(text: str, objection: str) -> str | None:
+    """Preserve a proposed action list when the reviewer disputes the assignment of duty."""
+    if not re.search(r"\b(?:assign\w*|duty|responsibilit\w*)\b", objection, re.I):
+        return None
+    match = re.fullmatch(
+        r"(?P<when>(?:before|after|until|when)\s+[^,;\n]+,\s*)?"
+        r"(?:the\s+[\w-]+(?:\s+[\w-]+){0,2}|[A-Z][\w-]*)\s+"
+        r"(?:must|needs to|has to)\s+(?P<steps>.+)", text.strip(), re.I,
+    )
+    if not match:
+        return None
+    return (match["when"] or "") + "the draft identifies these steps: " + match["steps"]

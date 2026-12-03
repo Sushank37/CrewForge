@@ -44,7 +44,9 @@ async def test_unreviewed_grant_amount_stays_in_the_draft(tmp_path):
         tmp_path, handler, "State the eligible base. State the resulting award.",
     )
     assert result.answer == draft
-    assert result.answer_status == "completed"
+    assert result.answer_status == "completed_with_unverified"
+    assert result.status.value == "partial"
+    assert result.verification.answer_complete is False
     diff = next(event.payload for event in trace.events if event.event_type == "draft_release_diff")
     assert len(diff["not_independently_verified"]) == 1
     assert not diff["unverified"]
