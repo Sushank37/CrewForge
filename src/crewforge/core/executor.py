@@ -55,6 +55,10 @@ class ModelExecutor:
     def concurrency_limit(self) -> int:
         return self._settings.effective_max_concurrency
 
+    @property
+    def request_timeout_seconds(self) -> float:
+        return self._settings.request_timeout_seconds
+
     def _effective_timeout(
         self,
         requested_timeout: float | None,
@@ -336,7 +340,7 @@ class ModelExecutor:
                     attempt_index += 1
                     continue
                 transient = (
-                    (err.status_code in {429, 500, 502, 503, 504}
+                    ((err.status_code == 429 or 500 <= (err.status_code or 0) < 600)
                      or err.code in {"timeout", "connection_error"})
                     if retry_transient_once else err.retryable
                 )

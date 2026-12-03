@@ -63,7 +63,7 @@ def unsupported_record_attribute(text: str, record_text: str) -> str | None:
             continue
         if not any(
             re.search(rf"\b{re.escape(name)}\b", passage)
-            and re.search(rf"\b{re.escape(role)}\b", passage, re.I)
+            and re.search(rf"\b{re.escape(role)}s?\b", passage, re.I)
             for passage in records
         ):
             return f"The assigned role for {name} is not stated in the cited records."

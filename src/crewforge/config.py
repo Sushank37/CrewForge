@@ -131,7 +131,7 @@ class CrewForgeSettings(BaseSettings):
         "affirmative_draft", "single_draft", "claims_first",
     ] = "affirmative_draft"
     draft_verify_max_calls: int = Field(default=8, ge=2, le=16)
-    draft_verify_deadline_seconds: float = Field(default=100.0, gt=2)
+    draft_verify_deadline_seconds: float = Field(default=200.0, gt=2)
     draft_answer_max_output_tokens: int = Field(default=8192, ge=64, le=128000)
     draft_review_max_output_tokens: int = Field(default=6144, ge=64, le=128000)
     draft_repair_max_output_tokens: int = Field(default=6144, ge=64, le=128000)

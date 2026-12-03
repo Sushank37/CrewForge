@@ -25,7 +25,9 @@ from crewforge.core.draft_arithmetic import (
 )
 from crewforge.core.draft_text import (
     affirmative_decision,
+    clean_record_citations,
     computation_for,
+    depends_on_previous,
     disproved_date_order,
     disproved_principal_value,
     draft_spans,
@@ -152,6 +154,8 @@ class DraftCheck(BaseModel):
     coverage: list[DraftQuote] = Field(default_factory=list, max_length=24)
     passage_citations: list[PassageCitation] = Field(default_factory=list, max_length=12)
     world_knowledge_confirmed: bool = False
+    objection_basis: Literal["affirmative", "uncertain"] | None = None
+    essential_to: list[str] = Field(default_factory=list, max_length=24)
 
     @model_validator(mode="before")
     @classmethod
@@ -224,6 +228,9 @@ class CheckedAtom:
     reviewer_disproved: bool = False
     reviewed_evidence: tuple[str, ...] = ()
     review_state: str | None = None
+    affirmative_objection: bool = False
+    essential_to: tuple[str, ...] = ()
+    cited_sources: tuple[str, ...] = ()
 
 
 _HOW_TO = re.compile(
@@ -273,7 +280,7 @@ class DraftVerifyPipeline:
         self, *, executor: ModelExecutor, database: Database, ledger: ClaimLedger,
         mode: Literal["advisory", "strict"] = "advisory",
         max_calls: int = 8,
-        deadline_seconds: float = 100.0,
+        deadline_seconds: float = 200.0,
         strategy: Literal["affirmative_draft", "single_draft", "claims_first"] = "claims_first",
         baseline_output_tokens: int | None = None,
         baseline_timeout: float | None = None,
@@ -292,6 +299,7 @@ class DraftVerifyPipeline:
 
     async def run(
         self, run_id: str, prompt: str, evidence: list[Evidence], deadline: float,
+        record_names: dict[str, str] | None = None,
     ) -> HonestyGateResult:
         passages = [
             (entry, line.strip())
@@ -308,6 +316,11 @@ class DraftVerifyPipeline:
             ))
 
         work_deadline = min(deadline, time.monotonic() + self.deadline_seconds) - _RELEASE_TIME
+        available_time = max(0.0, work_deadline - time.monotonic())
+        # Reserve the tail for corrective work and its independent review.
+        initial_deadline = work_deadline - min(80.0, available_time * .4) if (
+            self.affirmative
+        ) else work_deadline
         interruptions: list[str] = []
 
         async def remaining_calls():
@@ -322,6 +335,11 @@ class DraftVerifyPipeline:
         async def generate(operation, actor, schema, instruction, context, *, attempts, until,
                            output_tokens=None, request_timeout=None):
             try:
+                if self.affirmative and attempts > 1:
+                    # Leave a second dispatch window inside this stage for a transient error.
+                    window = max(.01, (until - time.monotonic()) / 2)
+                    request_timeout = min(self.executor.request_timeout_seconds, window,
+                                          request_timeout or window)
                 return await self.executor.execute_structured(
                     run_id=run_id, actor=actor, operation=operation,
                     prompt=context if isinstance(context, str) else json.dumps(
@@ -338,7 +356,7 @@ class DraftVerifyPipeline:
                 return None
 
         context = {"request": prompt, "records": records}
-        mandatory = _HOW_TO_ITEMS if not self.affirmative and _HOW_TO.search(prompt) else ()
+        mandatory = _HOW_TO_ITEMS if _HOW_TO.search(prompt) else ()
         record_context = "\n".join(item.excerpt for item in evidence)
         spans = []
         original_positions = []
@@ -349,7 +367,9 @@ class DraftVerifyPipeline:
             draft_source = "single_agent_equivalent"
             response = await generate(
                 "draft_answer", DRAFTER, BaselineModelOutput, BASELINE_SYSTEM_PROMPT,
-                baseline_first_prompt(prompt, evidence), attempts=1, until=work_deadline,
+                baseline_first_prompt(prompt, evidence),
+                attempts=min(2, self.max_calls) if self.affirmative else 1,
+                until=initial_deadline,
                 output_tokens=self.baseline_output_tokens, request_timeout=self.baseline_timeout,
             )
             raw_draft = response.parsed.answer if response else None
@@ -396,8 +416,8 @@ class DraftVerifyPipeline:
                     unindexed.extend(text for text, _ in pieces[40:])
                     await interrupted("draft_extract_deterministic", DRAFTER,
                                       "The draft exceeded the 40-claim processing limit.")
-            extras = (explicit_request_items(prompt) if self.affirmative else
-                      [] if mandatory else request_items(prompt))
+            items = explicit_request_items if self.affirmative else request_items
+            extras = [] if mandatory else items(prompt)
             draft = (
                 DraftOutput(claims=proposed, requirements=extras[:24]) if raw_draft else None
             )
@@ -520,7 +540,7 @@ class DraftVerifyPipeline:
                                 for a in output])
             return output
 
-        async def verify(atoms: list[CheckedAtom]) -> None:
+        async def verify(atoms: list[CheckedAtom], *, until=work_deadline, reserve=0) -> None:
             ready = [
                 atom for atom in sorted(atoms, key=lambda a: (bool(a.failure), a.position))
                 if not atom.failure or (atom.checker_fault and not self.single_draft)
@@ -529,7 +549,7 @@ class DraftVerifyPipeline:
                       for i in range(0, len(ready), _CHUNK_SIZE)]
             if not chunks:
                 return
-            available = await remaining_calls()
+            available = max(0, await remaining_calls() - reserve)
             initial = min(len(chunks), available)
             spare = available - initial
             limits = [1 + int(i < spare) for i in range(initial)]
@@ -568,7 +588,15 @@ class DraftVerifyPipeline:
                     + (
                         "For a mathematical assertion, test a boundary case or counterexample, "
                         "including sign, zero, and branch conditions when applicable. Object "
-                        "when the test fails. Treat empirical world-knowledge generalizations "
+                        "when the test fails. For an assignment of a duty to a person or role, "
+                        "check for a record assigning that action to that actor. Object if the "
+                        "source only requires an outcome. For each unsupported verdict, distinguish"
+                        " "
+                        "affirmative lack of support as written from uncertainty or a question "
+                        "using objection_basis. List essential_to requirement IDs only if removing "
+                        "the proposition would lose an indispensable part. For each supported "
+                        "record claim supply its own exact passage citations. Treat empirical "
+                        "world-knowledge generalizations "
                         "as requiring affirmative evidence; set world_knowledge_confirmed only "
                         "if you independently corroborated the specific generalization. "
                         "Omit a verdict if you have no "
@@ -588,7 +616,8 @@ class DraftVerifyPipeline:
                          a.claim.statement for a in (*active, *atoms)
                          if not a.failure and a not in indexed.values()
                      ][:40]} if self.affirmative else {})},
-                    attempts=attempts, until=min(work_deadline, time.monotonic() + 42),
+                    attempts=attempts,
+                    until=until if self.affirmative else min(until, time.monotonic() + 42),
                 )
                 if response is None:
                     return {}, set()
@@ -609,13 +638,20 @@ class DraftVerifyPipeline:
             ))
             for i, indexed in enumerate(chunks):
                 checks, conflicts = reviews[i] if i < initial else ({}, set())
-                if conflicts and await remaining_calls() and time.monotonic() < work_deadline:
+                if conflicts and await remaining_calls() > reserve and time.monotonic() < until:
                     resolved, _ = await review(indexed, conflicts, "draft_review_conflicts", 1)
                     checks.update(resolved)
                 for index, atom in indexed.items():
                     verdict = checks.get(index)
                     reviewer_counts[verdict.verdict if verdict else "missing"] += 1
                     atom.review_state = verdict.verdict if verdict else None
+                    if self.affirmative and verdict:
+                        atom.affirmative_objection = verdict.objection_basis == "affirmative"
+                        atom.essential_to = tuple(ref for ref in verdict.essential_to
+                                                  if ref in targets)
+                        if (verdict.verdict == "unsupported"
+                                and verdict.objection_basis == "uncertain"):
+                            atom.review_state = "questioned"
                     if atom.checker_fault and atom.outcome == "disproved":
                         await event(
                             "draft_checker_fault_reviewed", VERIFIER,
@@ -654,6 +690,7 @@ class DraftVerifyPipeline:
                         continue
                     if self.single_draft:
                         refs = []
+                        sources = []
                         for citation in verdict.passage_citations:
                             i = citation.passage_number
                             if 1 <= i <= len(passages) and citation.quote in passages[i - 1][1]:
@@ -667,7 +704,9 @@ class DraftVerifyPipeline:
                                 )
                                 await self.db.insert_evidence(entry)
                                 refs.append(entry.evidence_id)
+                                sources.append(origin.source_ref)
                         atom.reviewed_evidence = tuple(dict.fromkeys(refs))
+                        atom.cited_sources = tuple(dict.fromkeys(sources))
                     atom.coverage_quotes = tuple(dict.fromkeys(
                         (item.requirement, item.quote) for item in verdict.coverage
                         if item.requirement in targets and len(item.quote.strip()) >= 8
@@ -687,7 +726,8 @@ class DraftVerifyPipeline:
                 )],
                 0, DRAFTER,
             )
-            await verify(active)
+            await verify(active, until=initial_deadline,
+                         reserve=min(2, max(0, self.max_calls - 2)) if self.affirmative else 0)
         original = list(active)
 
         def joint_support(atoms):
@@ -716,6 +756,41 @@ class DraftVerifyPipeline:
         def gaps():
             return {ref: req for ref, req in targets.items() if ref not in covered_items(active)}
 
+        example_attempted = False
+        if self.affirmative and mandatory and draft and "deliv_2" in gaps():
+            example_attempted = True
+            calls = await remaining_calls()
+            # A new illustration has no authority until its checker and reviewer agree.
+            if calls >= 2 and time.monotonic() < work_deadline - _REVIEW_TIME:
+                extension = await generate(
+                    "draft_example", REPAIRER, DraftRepair,
+                    "Add only one concrete worked example of the supplied method. Use exactly "
+                    "one self-contained patch with replaces=null, starting with Example:. "
+                    "For a numerical method show one reproducible step with explicit inputs and "
+                    "result and attach one executable arithmetic request with illustrative "
+                    "bindings for chosen inputs. For a nonnumerical method demonstrate a concrete "
+                    "application. Do not revise the method or introduce factual assumptions. "
+                    + _CLAIM_FORMAT,
+                    {**context, "method": [a.claim.statement for a in original
+                                          if a.outcome != "disproved" and not a.reviewer_disproved],
+                     "obligation": targets["deliv_2"]},
+                    attempts=min(2, calls - 1), until=work_deadline - _REVIEW_TIME,
+                )
+                if extension and len(extension.parsed.changes) == 1:
+                    patch = extension.parsed.changes[0]
+                    if patch.replaces is None and patch.text.startswith("Example:"):
+                        checked = await check_claims([(patch, (len(spans), 1, 0))], 1, REPAIRER)
+                        numeric = bool(patch.computation or re.search(r"\d", patch.text))
+                        if not numeric or checked[0].outcome == "verified":
+                            await verify(checked)
+                            if ("deliv_2" in covered_items(checked)
+                                    and not checked[0].failure):
+                                active.extend(checked)
+                        await event("draft_example_checked", REPAIRER, "Checked worked example.",
+                                    outcome=checked[0].outcome, accepted=checked[0] in active)
+            else:
+                await interrupted("draft_example", REPAIRER, "No capacity for example and review.")
+
         for turn in range(1, 2 if self.affirmative else 3):
             failed = {
                 a.claim.claim_id: a for a in active if a.failure and not a.checker_fault
@@ -723,6 +798,8 @@ class DraftVerifyPipeline:
                      or a.review_state in {"unsupported", "contradicted"})
             }
             missing = gaps()
+            if example_attempted:
+                missing.pop("deliv_2", None)
             if not (missing or failed) or draft is None:
                 break
             calls = await remaining_calls()
@@ -748,8 +825,10 @@ class DraftVerifyPipeline:
                                                            for ref, _ in a.coverage_quotes)],
                  "failed_claims": [{"id": a.claim.claim_id, "claim": a.claim.statement,
                                     "reason": a.failure} for a in failed.values()]},
-                attempts=1 if self.affirmative else min(2, calls - 1),
-                until=min(repair_deadline, time.monotonic() + 28),
+                attempts=min(2, calls - 1),
+                until=repair_deadline if self.affirmative else min(
+                    repair_deadline, time.monotonic() + 28,
+                ),
             )
             if result is None:
                 break
@@ -766,9 +845,11 @@ class DraftVerifyPipeline:
                         round=turn, patches=[p.model_dump() for p in patches],
                         raw_output=result.raw_text)
             prior_text = {a.claim.statement for a in active}
+            extension_start = (len(spans) + int(example_attempted)
+                               if self.affirmative else len(draft.claims))
             proposals = [
                 (patch, (failed[patch.replaces].position[0] if patch.replaces
-                         else (len(spans) if self.affirmative else len(draft.claims)) + i,
+                         else extension_start + i,
                          turn, i))
                 for i, patch in enumerate(patches)
             ]
@@ -845,6 +926,7 @@ class DraftVerifyPipeline:
                  "reason": "The claim was outside the review bound."}
                 for i in range(len(spans)) if i not in original_ids
             ]
+            valid_sources = {entry.source_ref for entry in evidence}
             for atom in original:
                 idx = atom.position[0]
                 span = spans[idx]
@@ -853,7 +935,8 @@ class DraftVerifyPipeline:
                                       and a.claim.claim_id in outcome.referenced_claim_ids
                                       for a in approved)
                 objection = (
-                    atom.failure if atom.review_state == "unsupported" else None
+                    atom.failure
+                    if atom.review_state == "unsupported" and atom.affirmative_objection else None
                 )
                 decision = affirmative_decision(
                     raw_draft[span.start:span.end],
@@ -861,22 +944,42 @@ class DraftVerifyPipeline:
                     rewrite=atom.claim.statement if atom.claim.statement != span.text else None,
                     objection=objection,
                     hard_block=atom.outcome == "disproved" or atom.reviewer_disproved,
-                    complete_without=not pending,
+                    complete_without=not any(ref in pending for ref in atom.essential_to),
                     needs_confirmation=external_frequency_claim(
                         atom.claim.statement, prompt + "\n" + record_context,
                     ),
                     confirmed=atom.claim.claim_id in outcome.referenced_claim_ids,
                 )
-                if decision.text is not None:
-                    replacement = decision.text
+                replacement = decision.text
+                if (replacement == "" and idx + 1 < len(spans)
+                        and depends_on_previous(spans[idx + 1].text)
+                        and not atom.failure and not atom.reviewer_disproved
+                        and not external_frequency_claim(atom.claim.statement, record_context)):
+                    replacement = None
+                cited = atom.cited_sources
+                if verified_repair:
+                    cited = tuple(dict.fromkeys(
+                        ref for part in approved if part.position[0] == idx and part.position[1]
+                        for ref in (*part.cited_sources, *part.atom.document_refs)
+                    ))
+                if replacement is None and any(
+                    ref not in raw_draft[span.start:span.end] for ref in cited
+                ):
+                    replacement = raw_draft[span.start:span.end]
+                if replacement:
                     if (
                         replacement and span.refs and not verified_repair
                         and decision.disposition in {"rewritten", "marked_unverified"}
                         and not all(ref in replacement for ref in span.refs)
                     ):
                         replacement += " [" + ", ".join(span.refs) + "]"
+                    own = [ref for ref in cited if ref in valid_sources and ref not in replacement]
+                    if own:
+                        replacement += " [" + ", ".join(own) + "]"
+                if replacement is not None:
                     replacements[idx] = replacement
-                    diff.append({"change": decision.disposition, "before": span.text,
+                    diff.append({"change": ("rewritten" if decision.disposition == "unchanged"
+                                            else decision.disposition), "before": span.text,
                                  "after": replacement, "reason": atom.failure})
                 if decision.disposition == "marked_unverified":
                     notes.append({
@@ -891,7 +994,20 @@ class DraftVerifyPipeline:
             extensions = [
                 " ".join(text) for idx, text in selected_parts.items() if idx >= len(spans)
             ]
-            answer = edit_draft(raw_draft, spans, replacements, extensions)
+            # If a blocked antecedent must be removed, also withhold its dependent
+            # fragment unless the independently verified replacement supplies its referent.
+            for idx in range(1, len(spans)):
+                if replacements.get(idx - 1) == "" and depends_on_previous(spans[idx].text):
+                    current = replacements.get(idx, spans[idx].text)
+                    if depends_on_previous(current):
+                        replacements[idx] = ""
+                        notes = [n for n in notes if n["claim_id"] != next(
+                            (a.claim.claim_id for a in original if a.position[0] == idx), None
+                        )]
+                        diff.append({"change": "removed", "before": spans[idx].text, "after": "",
+                                     "reason": "Its antecedent was withheld."})
+            answer = clean_record_citations(edit_draft(raw_draft, spans, replacements, extensions),
+                                            valid_sources, record_names or {})
             visible_verified = {
                 ref for atom in approved if atom.claim.claim_id in outcome.referenced_claim_ids
                 for ref, quote in atom.coverage_quotes if quote in answer

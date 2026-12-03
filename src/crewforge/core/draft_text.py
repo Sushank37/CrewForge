@@ -385,3 +385,32 @@ def affirmative_decision(
             "marked_unverified",
         )
     return ReleaseDecision(rewrite, "rewritten" if rewrite else "unchanged")
+
+
+def depends_on_previous(text: str) -> bool:
+    prose = _CITATION.sub("", text).lstrip(" *-")
+    return bool(re.match(
+        r"(?:that|this|these|those|it|its|they|their|he|she|his|her|such|the latter|"
+        r"the former)\b", prose, re.I,
+    ))
+
+
+def clean_record_citations(text: str, sources: set[str], names: dict[str, str]) -> str:
+    """Remove unknown record references and label only records actually cited."""
+    if not sources:
+        return text
+    known = {ref.casefold(): ref for ref in sources}
+    def tidy(group: re.Match) -> str:
+        parts = _SOURCE.findall(group[0])
+        if not parts or all(p.casefold() in known for p in parts):
+            return group[0]
+        refs = list(dict.fromkeys(known[p.casefold()] for p in parts if p.casefold() in known))
+        return "[" + ", ".join(refs) + "]" if refs else ""
+
+    text = re.sub(r"[\[(](?:\s*(?:doc|up)_\d+\s*[,;–—-]?)+[\])]", tidy, text, flags=re.I)
+    text = _SOURCE.sub(lambda m: known.get(m[0].casefold(), ""), text)
+    text = re.sub(r"\s+([,;.])", r"\1", text)
+    used = set(_SOURCE.findall(text))
+    legend = [f"[{ref}] {names[ref]}" for ref in sorted(sources & used)
+              if names.get(ref) and names[ref] != ref]
+    return text + ("\n\nSources\n" + "\n".join(legend) if legend else "")
