@@ -25,6 +25,8 @@ from crewforge.core.draft_arithmetic import (
 )
 from crewforge.core.draft_text import (
     affirmative_decision,
+    cite_proposition,
+    cited_ids,
     clean_record_citations,
     computation_for,
     depends_on_previous,
@@ -38,6 +40,8 @@ from crewforge.core.draft_text import (
     make_self_contained,
     quotation_missing,
     request_items,
+    resolve_literal_citation,
+    spans_record_boundary,
     split_draft,
 )
 from crewforge.core.executor import ModelExecutor, RunDeadlineExceededError
@@ -160,6 +164,24 @@ class DraftCheck(BaseModel):
     @model_validator(mode="before")
     @classmethod
     def preserve_verdict_when_a_citation_is_malformed(cls, data):
+        if not isinstance(data, dict):
+            return data
+        data = dict(data)
+        verdict = str(data.get("verdict", "")).strip().casefold()
+        data["verdict"] = verdict if verdict in {"supported", "contradicted"} else "unsupported"
+        marker = str(data.get("objection_basis", "")).strip().casefold()
+        data["objection_basis"] = (
+            "uncertain" if marker in {"uncertain", "uncertain, not objecting"}
+            else "affirmative" if data["verdict"] != "supported" else None
+        )
+        if not isinstance(data.get("reason"), str) or not data["reason"].strip():
+            data["reason"] = "Reviewer supplied no rationale."
+        for field in ("coverage", "passage_citations", "essential_to"):
+            if not isinstance(data.get(field), list):
+                data[field] = []
+        data["essential_to"] = [r for r in data["essential_to"] if isinstance(r, str)][:24]
+        data["world_knowledge_confirmed"] = data.get("world_knowledge_confirmed") is True
+        data = _valid_items(data, "coverage", DraftQuote, 24)
         return _valid_items(data, "passage_citations", PassageCitation, 12)
 
 
@@ -188,8 +210,8 @@ class DraftReview(BaseModel):
             old = checks.get(item.index)
             if old is None:
                 checks[item.index] = item
-            elif (item.verdict, item.coverage, item.passage_citations) != (
-                old.verdict, old.coverage, old.passage_citations
+            elif (item.verdict, item.objection_basis, item.coverage, item.passage_citations) != (
+                old.verdict, old.objection_basis, old.coverage, old.passage_citations
             ):
                 conflicts.add(item.index)
                 del checks[item.index]
@@ -231,6 +253,7 @@ class CheckedAtom:
     affirmative_objection: bool = False
     essential_to: tuple[str, ...] = ()
     cited_sources: tuple[str, ...] = ()
+    suggested_citations: tuple[PassageCitation, ...] = ()
 
 
 _HOW_TO = re.compile(
@@ -359,6 +382,7 @@ class DraftVerifyPipeline:
         mandatory = _HOW_TO_ITEMS if _HOW_TO.search(prompt) else ()
         record_context = "\n".join(item.excerpt for item in evidence)
         spans = []
+        corrected_at: dict[int, tuple[str, ...]] = {}
         original_positions = []
         raw_draft = None
         unindexed: list[str] = []
@@ -392,6 +416,17 @@ class DraftVerifyPipeline:
                                           "A sentence exceeded the bounded claim size.")
                         continue
                     pairs = exact_passage_quotes(text, refs, numbered)
+                    if self.affirmative:
+                        local = cited_ids(raw_draft[spans[position].start:spans[position].end])
+                        correction = resolve_literal_citation(text, local, numbered)
+                        if correction:
+                            refs, pairs = correction
+                            text = cite_proposition(text, refs)
+                            corrected_at[position] = refs
+                            await event("draft_citation_corrected", "Deterministic claim extractor",
+                                        "Rebound the local citation before independent review.",
+                                        position=position, before=local, after=refs,
+                                        passages=[i for i, _ in pairs])
                     invalid = [ref for ref in refs if ref.startswith("doc_") and not any(
                         ref == name for name, _ in numbered
                     )]
@@ -647,6 +682,12 @@ class DraftVerifyPipeline:
                     atom.review_state = verdict.verdict if verdict else None
                     if self.affirmative and verdict:
                         atom.affirmative_objection = verdict.objection_basis == "affirmative"
+                        if verdict.verdict == "unsupported" and verdict.passage_citations and all(
+                            1 <= c.passage_number <= len(passages)
+                            and c.quote.strip() and c.quote in passages[c.passage_number - 1][1]
+                            for c in verdict.passage_citations
+                        ):
+                            atom.suggested_citations = tuple(verdict.passage_citations)
                         atom.essential_to = tuple(ref for ref in verdict.essential_to
                                                   if ref in targets)
                         if (verdict.verdict == "unsupported"
@@ -729,6 +770,35 @@ class DraftVerifyPipeline:
             await verify(active, until=initial_deadline,
                          reserve=min(2, max(0, self.max_calls - 2)) if self.affirmative else 0)
         original = list(active)
+        # An objecting reviewer can supply evidence for a corrected citation without
+        # endorsing the proposition. Recheck the revised claim independently.
+        if self.affirmative and await remaining_calls() > 1:
+            proposals = []
+            for atom in original:
+                idx = atom.position[0]
+                if atom.review_state != "unsupported" or not atom.suggested_citations:
+                    continue
+                old = cited_ids(raw_draft[spans[idx].start:spans[idx].end])
+                refs = tuple(dict.fromkeys(passages[c.passage_number - 1][0].source_ref
+                                           for c in atom.suggested_citations))
+                if not old or set(old) == set(refs):
+                    continue
+                revised = atom.atom.model_copy(update={
+                    "text": cite_proposition(atom.claim.statement, refs),
+                    "document_refs": list(refs),
+                    "passage_citations": list(atom.suggested_citations),
+                    "passages": [], "quote": None,
+                })
+                proposals.append((revised, (idx, 1, 0)))
+                await event("draft_citation_corrected", "Deterministic claim extractor",
+                            "Rebound an objected citation for independent re-verification.",
+                            position=idx, before=old, after=refs,
+                            passages=[c.passage_number for c in atom.suggested_citations])
+            if proposals:
+                corrected = await check_claims(proposals, 1, REPAIRER)
+                await verify(corrected, reserve=1)
+                accepted = {a.position[0]: a for a in corrected if not a.failure}
+                active = [accepted.get(a.position[0], a) for a in active]
 
         def joint_support(atoms):
             supports: dict[str, list[ClaimVersionRef]] = {}
@@ -968,7 +1038,7 @@ class DraftVerifyPipeline:
                     replacement = raw_draft[span.start:span.end]
                 if replacement:
                     if (
-                        replacement and span.refs and not verified_repair
+                        span.refs and idx not in corrected_at and not verified_repair
                         and decision.disposition in {"rewritten", "marked_unverified"}
                         and not all(ref in replacement for ref in span.refs)
                     ):
@@ -1165,6 +1235,16 @@ class DraftVerifyPipeline:
                 spanning_quote = True
             else:
                 invalid_pair = True
+        numbered = [(entry.source_ref, line) for entry, line in passages]
+        # A cross-boundary quote has no single passage as proof. The reviewer must
+        # assess its meaning; unrelated citation and arithmetic defects still apply.
+        literals = re.findall(r'["“]([^"”\n]+)["”]', text) if self.affirmative and passages else []
+        cross_record = {q for q in literals if not any(q in line for _, line in numbered)
+                        and spans_record_boundary(q, numbered)}
+        absent_quote = bool(atom.document_refs and any(
+            q not in cross_record and not any(q in line for _, line in numbered) for q in literals
+        ))
+        spanning_quote = spanning_quote or bool(cross_record)
         record_text = "\n".join(line for _, line in cited)
         outcome: DeterministicOutcome = "unverifiable"
         diagnostic = None
@@ -1184,9 +1264,9 @@ class DraftVerifyPipeline:
             diagnostic, outcome = "A cited document does not exist in the input.", "disproved"
         elif date_error:
             diagnostic, outcome = date_error, "disproved"
-        elif self.single_draft and quotation_missing(
-            text, atom.document_refs, [(entry.source_ref, line) for entry, line in passages],
-        ):
+        elif absent_quote or (self.single_draft and not cross_record and quotation_missing(
+            text, atom.document_refs, numbered,
+        )):
             diagnostic, outcome = "The attributed quotation is absent from the record.", "disproved"
         elif invalid_pair:
             diagnostic, outcome = "A quote is absent from its numbered passage.", "disproved"

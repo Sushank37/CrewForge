@@ -76,6 +76,45 @@ def exact_passage_quotes(
     return list(dict.fromkeys(result))
 
 
+_LOCAL_CITE = re.compile(r"[\[(]\s*((?:doc|up)_\d+(?:\s*[,;]\s*(?:doc|up)_\d+)*)\s*[\])]", re.I)
+
+
+def cited_ids(text: str) -> tuple[str, ...]:
+    return tuple(dict.fromkeys(ref.casefold() for group in _LOCAL_CITE.findall(text)
+                               for ref in _SOURCE.findall(group)))
+
+
+def cite_proposition(text: str, refs: tuple[str, ...]) -> str:
+    prose = _LOCAL_CITE.sub("", text).strip()
+    prose = re.sub(r"[ \t]+([.,;!?])", r"\1", prose)
+    return prose + " [" + ", ".join(refs) + "]"
+
+
+def resolve_literal_citation(text: str, refs: tuple[str, ...], passages: list[tuple[str, str]]):
+    """Resolve an entire local citation only when all literal anchors identify unique records."""
+    if not refs:
+        return None
+    plain = _LOCAL_CITE.sub("", text).strip()
+    anchors = _QUOTATION.findall(plain) or [plain]
+    resolved = []
+    for anchor in anchors:
+        matches = [(i, ref) for i, (ref, line) in enumerate(passages, 1) if anchor in line]
+        origins = {ref for _, ref in matches}
+        if len(origins) != 1 or not anchor.strip() or len(anchor) > 360:
+            return None
+        resolved.append((matches[0][0], matches[0][1], anchor))
+    corrected = tuple(dict.fromkeys(ref for _, ref, _ in resolved))
+    if len(refs) != 1 or set(corrected) == set(refs):
+        # A mixed citation can support additional, paraphrased clauses.
+        return None
+    return corrected, [(i, anchor) for i, _, anchor in resolved]
+
+
+def spans_record_boundary(quote: str, passages: list[tuple[str, str]]) -> bool:
+    return any(quote in first + " " + second and quote not in first and quote not in second
+               for (_, first), (_, second) in zip(passages, passages[1:], strict=False))
+
+
 def quotation_missing(text: str, refs: list[str], passages: list[tuple[str, str]]) -> bool:
     """Detect literal source quotations absent from the named records."""
     if not refs or not re.search(r"\b(?:says|states|reads|records|quotes)\b", text, re.I):
@@ -236,7 +275,9 @@ def draft_spans(text: str) -> list[DraftSpan]:
             " ".join(_CITATION.findall(raw)),
         )))
         start = 0
-        chunks = list(_SENTENCE.finditer(raw))
+        quoted = [m.span() for m in _QUOTATION.finditer(raw)]
+        chunks = [m for m in _SENTENCE.finditer(raw)
+                  if not any(a < m.start() < b for a, b in quoted)]
         for stop, after in [*((m.start(), m.end()) for m in chunks), (len(raw), len(raw))]:
             original = raw[start:stop].rstrip()
             prose = _CITATION.sub("", original).strip()
