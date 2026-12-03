@@ -95,8 +95,7 @@
   color: var(--muted); text-transform: capitalize; font-size: 13px;
 }
 .guest-stage::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
-.guest-stage[data-status="completed"] { color: var(--success-text); }
-.guest-stage:is([data-status="queued"], [data-status="partial"], [data-status="blocked"]) { color: var(--warning-text); }
+.guest-stage:is([data-status="queued"], [data-status="blocked"]) { color: var(--warning-text); }
 .guest-stage[data-status="running"] { color: var(--accent-text); }
 .guest-stage:is([data-status="failed"], [data-status="error"]) { color: var(--danger-text); }
 .guest-result blockquote { margin: 5px 0 10px; padding-inline-start: 12px; border-inline-start: 2px solid var(--border); }

@@ -395,37 +395,33 @@ export const AiOfficeWorkspace: React.FC<AiOfficeProps> = ({ trace, isRunning, m
           </div>
         </div>
         <div className="office-header-actions">
-          <span
-            className={`office-pill ${
-              isRunning
+          {!isRunning && (stage.releaseOutcome === "partial" || stage.releaseOutcome === "full") ? (
+            elapsed !== "—" && <span>{elapsed}</span>
+          ) : (
+            <span
+              className={`office-pill ${
+                isRunning
+                  ? trace?.waiting_for_provider
+                    ? "pill-warn"
+                    : "pill-live"
+                  : stage.releaseOutcome === "blocked"
+                  ? "pill-error"
+                  : "pill-idle"
+              }`}
+            >
+              <span className="pulse-dot" />
+              {isRunning
                 ? trace?.waiting_for_provider
-                  ? "pill-warn"
-                  : "pill-live"
+                  ? "Waiting for Provider"
+                  : "Live Execution"
                 : stage.releaseOutcome === "blocked"
-                ? "pill-error"
-                : stage.releaseOutcome === "partial"
-                ? "pill-warn"
-                : stage.releaseOutcome === "full"
-                ? "pill-success"
-                : "pill-idle"
-            }`}
-          >
-            <span className="pulse-dot" />
-            {isRunning
-              ? trace?.waiting_for_provider
-                ? "Waiting for Provider"
-                : "Live Execution"
-              : stage.releaseOutcome === "blocked"
-              ? "Release Blocked"
-              : stage.releaseOutcome === "partial"
-              ? "Partial Verified Release"
-              : stage.releaseOutcome === "full"
-              ? "Full Verified Release"
-              : mode === "baseline"
-              ? "Baseline"
-              : "Standby"}
-            {elapsed !== "—" ? ` · ${elapsed}` : ""}
-          </span>
+                ? "Release Blocked"
+                : mode === "baseline"
+                ? "Baseline"
+                : "Standby"}
+              {elapsed !== "—" ? ` · ${elapsed}` : ""}
+            </span>
+          )}
           <button
             type="button"
             className="btn-ghost btn-sm"

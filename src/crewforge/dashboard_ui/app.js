@@ -456,6 +456,8 @@ function renderTrace() {
 
 function renderOverview(trace, view) {
   const badge = document.getElementById("ov-status-badge");
+  const showStatus = view.visibleStatus !== "completed" && view.visibleStatus !== "partial";
+  badge.style.display = showStatus ? "" : "none";
   badge.textContent = view.visibleStatus;
   badge.className = `pill ${statusPillClass(view.visibleStatus)}`;
 
@@ -481,7 +483,7 @@ function renderOverview(trace, view) {
   const cards = [
     { label: "Run ID", val: trace.run_id, sub: trace.is_historical_replay ? "Historical Replay" : "Live Read-Only DB" },
     { label: "Provider / Model", val: `${trace.provider} / ${trace.model}`, sub: `returned: ${trace.returned_model || "unknown"}` },
-    { label: "Execution Status", val: view.visibleStatus, sub: `mode: ${trace.mode}` },
+    ...(showStatus ? [{ label: "Execution Status", val: view.visibleStatus, sub: `mode: ${trace.mode}` }] : []),
     { label: "Elapsed Time", val: fmtDuration(view.visibleLatencyMs), sub: `calls: ${usage.model_calls ?? "Unknown"}` },
     { label: "Known Token Usage", val: fmtTokens(usage), sub: `reasoning: ${usage.reasoning_tokens ?? "Unknown"}` },
     { label: "Monetary Cost", val: fmtCost(usage, trace.provider), sub: trace.provider === "ollama" ? "local zero-API" : "reconciled" },
@@ -916,17 +918,6 @@ function renderHonestyGate(trace, view) {
   const reasons = gate.reasons || vs.honesty_gate_reasons || [];
   const rejSegs = gate.rejected_segments || [];
   const rejClaims = gate.rejected_claim_refs || [];
-  const reqStatuses = vs.requirement_statuses || [];
-
-  const reqHtml = reqStatuses.length
-    ? `<div><strong>Requirement Linkage Details:</strong></div>` +
-      reqStatuses
-        .map(
-          (r) => `<div class="sub-box"><span class="pill ${statusPillClass(r.status)}">${esc(r.status)}</span> <strong>${esc(r.requirement_id)}</strong>: ${esc(r.text)}<br/><span class="muted">${esc(r.rationale)}</span></div>`
-        )
-        .join("")
-    : "";
-
   body.innerHTML = `
     <div class="banner banner-blue">
       <strong>Release Distinction:</strong>
@@ -940,11 +931,9 @@ function renderHonestyGate(trace, view) {
       <div class="kpi-card"><div class="kpi-label">Supported Claims</div><div class="kpi-val">${esc(vs.supported_claim_count ?? "Unknown")}</div></div>
       <div class="kpi-card"><div class="kpi-label">Rejected / Withheld</div><div class="kpi-val">${esc(vs.rejected_claim_count ?? rejClaims.length)}</div></div>
       <div class="kpi-card"><div class="kpi-label">Rejected Segments</div><div class="kpi-val">${esc(rejSegs.length)}</div></div>
-      <div class="kpi-card"><div class="kpi-label">Unresolved / Partial Reqs</div><div class="kpi-val">${esc(vs.requirements_unresolved ?? "Unknown")} / ${esc(vs.requirements_partial ?? "Unknown")}</div></div>
     </div>
     <div><strong>Gate Reasons:</strong> ${esc(reasons.join(" | ") || "None")}</div>
     <div><strong>Missing Information:</strong> ${esc(missing.join(" | ") || "None")}</div>
-    ${reqHtml}
     <div><strong>Final Released Answer:</strong></div>
     <div class="answer-box">${esc(answerText)}</div>
   `;

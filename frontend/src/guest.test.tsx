@@ -101,8 +101,29 @@ describe("public guest experience", () => {
     expect(findButton("Continue as Guest")).toBeDefined();
   });
 
-  it("follows the owned team run, requests the exact-input comparison and renders measured differences", async () => {
+  it.each(["partial", "completed"])("preserves the %s answer and measured comparison without a completion verdict", async (status) => {
     sessionStorage.setItem("crewforge.guest.chat", "previous");
+    const paragraphs = [
+      "The verified team total is 42.",
+      "Unresolved / Withheld Items",
+      "The date could not be independently verified.",
+    ];
+    const answer = paragraphs.join("\n\n");
+    const team: GuestJob = {
+      ...teamJob,
+      status: { ...teamJob.status, status, current_stage: status },
+      result: {
+        ...teamJob.result!, answer,
+        verification: { ...teamJob.result!.verification, answer_complete: status === "completed" },
+        unresolved_requirements: [{ requirement_id: "r1", text: "Metadata-only unresolved item" }],
+      },
+    };
+    function expectCompletionLabelsHidden() {
+      expect(container.querySelector('.guest-stage[data-status="completed"], .guest-stage[data-status="partial"]')).toBeNull();
+      for (const label of ["Answer completeness", "Unresolved requirements", "Metadata-only unresolved item"]) {
+        expect(container.textContent).not.toContain(label);
+      }
+    }
     const baseline = {
       ...teamJob,
       status: { ...teamJob.status, task_id: "single", mode: "baseline", completed_at: "2026-01-01T10:00:01Z" },
@@ -123,9 +144,9 @@ describe("public guest experience", () => {
       if (path === "/api/guest/chats/previous") return json({
         chat_id: "previous", title: "My task",
         turns: [{ message_id: "message", task_id: "team", prompt: "What is the total?",
-          status: "completed", answer: teamJob.result!.answer, attachment_names: [], comparison_id: null }],
+          status, answer, attachment_names: [], comparison_id: null }],
       });
-      if (path === "/api/guest/jobs/team") return json(teamJob);
+      if (path === "/api/guest/jobs/team") return json(team);
       if (path === "/api/guest/jobs/single") return json(baseline);
       if (path === "/api/guest/jobs") {
         expect(JSON.parse(options?.body as string)).toEqual({ compare_to: "team" });
@@ -136,16 +157,25 @@ describe("public guest experience", () => {
     vi.stubGlobal("fetch", fetchMock);
     await act(async () => root.render(<App />));
     await click("Continue as Guest");
-    expect(container.textContent).toContain("The verified team total is 42.");
+    expect(container.querySelector(".conversation-answer .md-root")?.textContent).toBe(paragraphs.join(""));
     expect(container.textContent).not.toContain("7*6 = 42");
     expect(container.querySelector("table")).toBeNull();
     await click("Sources & details");
+    expectCompletionLabelsHidden();
     expect(container.textContent).toContain("7*6 = 42");
     expect(container.textContent).toContain("7 orders at 6 each");
     expect(container.textContent).toContain("Total is ready.");
     await click("Compare with single agent");
     expect(container.textContent).toContain("Single-agent answer.");
     expect(container.textContent).toContain("Not performed");
+    const answers = container.querySelectorAll(".conversation-answer .md-root, .guest-result .md-root");
+    const displayed = Array.from(answers, node => node.textContent);
+    expect(displayed).toContain(paragraphs.join(""));
+    expect(displayed).toContain("Single-agent answer.");
+    expectCompletionLabelsHidden();
+    for (const label of ["Independent review", "Honesty Gate", "Assignments", "Team messages"]) {
+      expect(container.textContent).toContain(label);
+    }
     const cells = Array.from(container.querySelectorAll("tbody td")).map((cell) => cell.textContent);
     expect(cells).toEqual(["2.00 s", "1.00 s", "7", "2", "123", "—", "$0.0020000", "—"]);
   });

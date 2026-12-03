@@ -255,7 +255,7 @@ export const MissionControlView: React.FC<MissionControlProps> = ({ initialRunId
                   {liveRuns.length === 0 && <option value="">No live runs in judge DB</option>}
                   {liveRuns.map((r) => (
                     <option key={r.run_id} value={r.run_id}>
-                      {r.run_id} ({r.model} · {r.status})
+                      {r.run_id} ({r.model}{r.status !== "completed" && r.status !== "partial" && ` · ${r.status}`})
                     </option>
                   ))}
                 </select>
@@ -284,7 +284,9 @@ export const MissionControlView: React.FC<MissionControlProps> = ({ initialRunId
                 <div className="kpi-row">
                   <div className="kpi-mini"><span>Run ID</span><strong>{trace.run_id}</strong></div>
                   <div className="kpi-mini"><span>Model</span><strong>{trace.provider} / {trace.model}</strong></div>
-                  <div className="kpi-mini"><span>Status</span><strong>{trace.status}</strong></div>
+                  {trace.status !== "completed" && trace.status !== "partial" && (
+                    <div className="kpi-mini"><span>Status</span><strong>{trace.status}</strong></div>
+                  )}
                   <div className="kpi-mini"><span>Calls</span><strong>{trace.usage?.model_calls ?? "Unknown"}</strong></div>
                   <div className="kpi-mini"><span>Cost</span><strong>{trace.usage?.actual_cost_usd !== undefined ? `$${trace.usage.actual_cost_usd.toFixed(6)}` : "Unknown"}</strong></div>
                   <div className="kpi-mini"><span>Internal Req. Linkage (not grade)</span><strong>{projected.gate?.verification_summary?.requirement_coverage !== undefined ? `${(projected.gate.verification_summary.requirement_coverage * 100).toFixed(1)}%` : "Pending"}</strong></div>

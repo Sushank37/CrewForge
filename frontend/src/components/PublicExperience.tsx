@@ -113,10 +113,10 @@ function Result({ job, mode, showAnswer = true }: {
   return (
     <article className="public-card guest-result">
       <h2 className={showAnswer ? undefined : "verification-title"}>{showAnswer ? labels[mode] : "Verification"}</h2>
-      <p role="status" className="guest-stage" data-status={status.status}>{status.status}
+      {status.status !== "completed" && status.status !== "partial" && <p role="status" className="guest-stage" data-status={status.status}>{status.status}
         {isActive(job) && status.current_stage !== status.status
           ? ` · ${status.current_stage.replaceAll("_", " ")}` : ""}
-      </p>
+      </p>}
       {status.error && <p role="alert">{status.error}</p>}
       {showAnswer && result?.answer && <MarkdownRenderer content={
         result.conversational_answer ?? historicalAnswer(result.answer)
@@ -125,15 +125,8 @@ function Result({ job, mode, showAnswer = true }: {
         <dl className="guest-verification">
           <div><dt>Independent review</dt><dd>{verification.independent_verification_performed ? "Performed" : "Not performed"}</dd></div>
           <div><dt>Honesty Gate</dt><dd>{verification.honesty_gate_passed == null ? "Not applied" : verification.honesty_gate_passed ? "Passed" : "Did not pass"}</dd></div>
-          <div><dt>Answer completeness</dt><dd>{verification.answer_complete == null ? "Not established" : verification.answer_complete ? "Complete" : "Incomplete"}</dd></div>
         </dl>
       )}
-      {!!result?.unresolved_requirements.length && <details>
-        <summary>Unresolved requirements</summary>
-        <ul>{result.unresolved_requirements.map((r) =>
-          <li key={r.requirement_id}>{r.text}{r.rationale && <p>{r.rationale}</p>}</li>
-        )}</ul>
-      </details>}
       {!!tools.length && <details>
         <summary>Calculations ({tools.length})</summary>
         <ul>{tools.map((tool) => <li key={tool.tool_execution_id}>
