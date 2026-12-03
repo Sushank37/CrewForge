@@ -542,6 +542,7 @@ class NetworkRunner:
                 gate = await DraftVerifyPipeline(
                     executor=self._executor, database=self._db, ledger=self._ledger,
                     mode=self._settings.draft_verify_mode,
+                    require_boundary_check=self._settings.draft_verify_require_boundary_check,
                     strategy=self._settings.draft_verify_strategy,
                     baseline_output_tokens=self._settings.max_output_tokens,
                     baseline_timeout=self._settings.request_timeout_seconds,

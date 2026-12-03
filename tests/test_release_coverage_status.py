@@ -1,10 +1,12 @@
+import json
 
 import pytest
 
 from crewforge.core.baseline import BaselineModelOutput
 from crewforge.core.draft_verify import DraftRepair
+from tests.fake_provider import FakeProvider
 from tests.test_affirmative_draft import run_affirmative
-from tests.test_draft_verify import approval
+from tests.test_draft_verify import approval, run_case
 from tests.test_single_draft_verify import document
 
 
@@ -67,8 +69,9 @@ async def test_generic_compound_show_request_needs_component_workings(tmp_path):
     assert any("weighted total" in reason for reason in result.missing_information)
 
 
+@pytest.mark.parametrize("opt_in", [False, True])
 @pytest.mark.asyncio
-async def test_unscoped_iteration_flag_requires_a_boundary_check(tmp_path):
+async def test_unscoped_iteration_flag_requires_opt_in(tmp_path, opt_in):
     claim = "Every iteration improves the estimate."
 
     def handler(value, schema):
@@ -77,7 +80,46 @@ async def test_unscoped_iteration_flag_requires_a_boundary_check(tmp_path):
         if schema is DraftRepair:
             return {"changes": []}
         return {"checks": [approval(1, claim)]}
-    result, trace = await run_affirmative(tmp_path, handler, "Explain convergence.")
-    assert any(e.event_type == "draft_math_boundary_flagged" for e in trace.events)
-    assert result.status.value != "completed"
-    assert claim not in result.answer or "verified" in result.answer.lower()
+    options = {"draft_verify_require_boundary_check": True} if opt_in else {}
+    result, trace = await run_case(
+        tmp_path, handler, "Explain convergence.", provider=FakeProvider(handler=handler),
+        draft_verify_strategy="affirmative_draft", **options,
+    )
+    assert any(e.event_type == "draft_math_boundary_flagged" for e in trace.events) == opt_in
+    assert (result.status.value == "completed") != opt_in
+
+
+@pytest.mark.parametrize(("bad_first", "max_calls"), [(False, 8), (True, 8), (True, 4)])
+@pytest.mark.asyncio
+async def test_repair_retains_independently_supported_sentence(tmp_path, bad_first, max_calls):
+    original = "The application is decided by lottery."
+    good = "The application is decided by a recorded vote."
+    bad = "Every recorded vote must be unanimous."
+    compound = " ".join([bad, good] if bad_first else [good, bad])
+
+    def handler(prompt, schema):
+        if schema is BaselineModelOutput:
+            return {"answer": original}
+        ctx = json.loads(prompt)
+        if schema is DraftRepair:
+            return {"changes": [{"text": compound, "claim_class": "general_knowledge",
+                                 "replaces": ctx["failed_claims"][0]["id"]}]}
+        checks = []
+        for item in ctx["claims"]:
+            i, text = item["index"], item["text"]
+            if text == good:
+                checks.append(approval(i, good))
+            else:
+                checks.append({"index": i, "verdict": "contradicted",
+                               "reason": "The source specifies majority vote."})
+        return {"checks": checks}
+
+    result, trace = await run_case(
+        tmp_path, handler, "State how the application is decided.",
+        [document("doc_1", "The application is decided by a recorded majority vote.")],
+        provider=FakeProvider(handler=handler), draft_verify_strategy="affirmative_draft",
+        draft_verify_max_calls=max_calls,
+    )
+    assert good in result.answer and bad not in result.answer and original not in result.answer
+    assert result.status.value == "completed"
+    assert any(e.event_type == "draft_repair_sentences_checked" for e in trace.events)

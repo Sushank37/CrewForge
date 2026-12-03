@@ -126,6 +126,7 @@ class CrewForgeSettings(BaseSettings):
     enable_v7_collaboration: bool = False
     enable_compact_construction: bool = False
     enable_draft_verify: bool = False
+    draft_verify_require_boundary_check: bool = False
     draft_verify_mode: Literal["advisory", "strict"] = "advisory"
     draft_verify_strategy: Literal[
         "affirmative_draft", "single_draft", "claims_first",

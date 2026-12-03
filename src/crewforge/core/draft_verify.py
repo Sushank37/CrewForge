@@ -308,6 +308,7 @@ class DraftVerifyPipeline:
     def __init__(
         self, *, executor: ModelExecutor, database: Database, ledger: ClaimLedger,
         mode: Literal["advisory", "strict"] = "advisory",
+        require_boundary_check: bool = False,
         max_calls: int = 8,
         deadline_seconds: float = 200.0,
         strategy: Literal["affirmative_draft", "single_draft", "claims_first"] = "claims_first",
@@ -323,6 +324,7 @@ class DraftVerifyPipeline:
         self.deadline_seconds = deadline_seconds
         self.single_draft = strategy != "claims_first"
         self.affirmative = strategy == "affirmative_draft"
+        self.require_boundary_check = self.affirmative and require_boundary_check
         self.baseline_output_tokens = baseline_output_tokens
         self.baseline_timeout = baseline_timeout
 
@@ -559,7 +561,7 @@ class DraftVerifyPipeline:
                     tuple(item.excerpt for item in evidence),
                 )
                 output.append(checked)
-            if self.affirmative:
+            if self.require_boundary_check:
                 for checked in output:
                     if iteration_boundary_needed(checked.claim.statement):
                         await event("draft_math_boundary_flagged", "Deterministic claim checker",
@@ -617,8 +619,8 @@ class DraftVerifyPipeline:
                      "passages": a.atom.passages, "quote": a.atom.quote,
                      "passage_citations": [c.model_dump() for c in a.atom.passage_citations],
                      "document_refs": a.atom.document_refs,
-                     "needs_boundary_check": self.affirmative and iteration_boundary_needed(
-                         a.claim.statement),
+                     "needs_boundary_check": (self.require_boundary_check
+                                              and iteration_boundary_needed(a.claim.statement)),
                      "deterministic_outcome": a.outcome, "checker_diagnostic": a.diagnostic}
                     for i, a in indexed.items() if i in selected
                 ]
@@ -644,9 +646,11 @@ class DraftVerifyPipeline:
                     "Keep reasons brief and give one verdict per index. "
                     + (
                         "For a mathematical assertion, test a boundary case or counterexample, "
-                        "including sign, zero, and branch conditions when applicable. For a "
-                        "flagged iteration, return boundary_check describing an actual boundary or "
-                        "counterexample tested and its result. Reject universal guarantees "
+                        "including sign, zero, and branch conditions when applicable. "
+                        + ("For a flagged iteration, return boundary_check describing an actual "
+                           "boundary or counterexample tested and its result. "
+                           if self.require_boundary_check else "")
+                        + "Reject universal guarantees "
                         "without the conditions that make them true. For requested derived "
                         "quantities endorse the workings only if the quotes show the inputs "
                         "and their relationship, not merely the final value. Object "
@@ -705,7 +709,7 @@ class DraftVerifyPipeline:
                     checks.update(resolved)
                 for index, atom in indexed.items():
                     verdict = checks.get(index)
-                    if (self.affirmative and verdict and verdict.verdict == "supported"
+                    if (self.require_boundary_check and verdict and verdict.verdict == "supported"
                             and iteration_boundary_needed(atom.claim.statement)
                             and not (verdict.boundary_check or "").strip()):
                         atom.failure = "Independent review did not test the iteration's boundaries."
@@ -855,6 +859,50 @@ class DraftVerifyPipeline:
                     supports.setdefault(proof.requirement, matches)
             return supports
 
+        async def verify_repairs(revised, turn):
+            if not self.affirmative:
+                await verify(revised)
+                return revised
+
+            # With one review call left, send individual sentences on the first pass.
+            # Otherwise an approval of the whole patch already covers its full text.
+            last_call = await remaining_calls() == 1
+            if not last_call:
+                await verify(revised)
+            pending = []
+            groups = []
+            unsplit = []
+            for parent in revised:
+                parts = draft_spans(parent.atom.text)
+                if len(parts) < 2 or (not last_call and not parent.failure):
+                    unsplit.append(parent)
+                    continue
+                # Bind a calculation only to its own displayed result. If the binding
+                # is ambiguous, keep the original unit of review and its safety checks.
+                computation = parent.atom.computation
+                bindings = [computation_for(part.text, [computation]) if computation else None
+                            for part in parts]
+                if computation and sum(value is not None for value in bindings) != 1:
+                    unsplit.append(parent)
+                    continue
+                proposals = []
+                for part, binding in zip(parts, bindings, strict=True):
+                    statement = parent.atom.text[part.start:part.end]
+                    child = parent.atom.model_copy(update={"text": statement,
+                                                           "computation": binding})
+                    proposals.append((child, parent.position))
+                children = await check_claims(proposals, turn, REPAIRER)
+                groups.append((parent, children))
+                pending.extend(children)
+            await verify((unsplit if last_call else []) + pending)
+            for parent, children in groups:
+                await event("draft_repair_sentences_checked", VERIFIER,
+                            "Checked individual sentences of a compound repair.",
+                            parent=parent.claim.claim_id,
+                            sentences=[{"id": a.claim.claim_id, "reason": a.failure,
+                                        "supported": not a.failure} for a in children])
+            return unsplit + pending
+
         def covered_items(atoms):
             covered = {ref for a in atoms if not a.failure for ref, _ in a.coverage_quotes}
             return covered | joint_support(atoms).keys()
@@ -960,7 +1008,7 @@ class DraftVerifyPipeline:
                 for i, patch in enumerate(patches)
             ]
             revised = await check_claims(proposals, turn, REPAIRER, existing=prior_text)
-            await verify(revised)
+            revised = await verify_repairs(revised, turn)
             repaired_positions = {a.position[0] for a in revised if not a.failure}
             retained = [
                 a for a in active if not (a.failure and a.position[0] in repaired_positions)
