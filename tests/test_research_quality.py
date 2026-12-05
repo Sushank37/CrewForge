@@ -9,7 +9,7 @@ from crewforge.research.evidence import Snapshot, fx_passages
 from crewforge.research.extract import Passage, extract
 from crewforge.research.fetch import Page
 from crewforge.research.fx import LiveFact
-from crewforge.research.routing import research_enabled_for, request_scopes
+from crewforge.research.routing import request_scopes, research_enabled_for
 
 STAMP = datetime(2026, 12, 5, tzinfo=UTC)
 
@@ -38,14 +38,15 @@ def test_parse_explicit_requests(text, expected):
 
 
 def test_split_scope_and_independent_flags():
-    prompt = "Use only the attached records. Can it be paid? Also convert $1,640 to INR at the latest rate."
+    prompt = ("Use only the attached records. Can it be paid? "
+              "Also convert $1,640 to INR at the latest rate.")
     local, external = request_scopes(prompt)
     assert local.endswith("Can it be paid") and external.startswith("convert")
     assert parse_fx(external) is None  # bare dollar sign is ambiguous
     for fx in (True, False):
         for web in (True, False):
             s = CrewForgeSettings(_env_file=None, enable_live_fx=fx, enable_web_research=web)
-            assert research_enabled_for(s, prompt) == fx
+            assert research_enabled_for(s, prompt) == (fx and web)
             assert research_enabled_for(s, "What is the latest release?") == web
             assert not research_enabled_for(s, "Use only the records. Who is currently eligible?")
 
@@ -97,7 +98,8 @@ def test_visible_result_after_irrelevant_page_lead():
         "https://catalog.example/release",
         "text/html",
         b"<p>Browse older items</p>" * 30 + b'<p data-private="1">Hidden version 7</p>'
-        b'<style>[data-private="1"] {display:none}</style><p>Latest stable release version 3.7.2</p>'
+        b'<style>[data-private="1"] {display:none}</style>'
+        b'<p>Latest stable release version 3.7.2</p>'
         b"<p>Version 3.7.2 released 4 May</p>",
         STAMP,
     )

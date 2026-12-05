@@ -498,7 +498,7 @@ class NetworkRunner:
         start_perf = time.perf_counter()
         run_deadline_monotonic = time.monotonic() + self._settings.run_deadline_seconds
 
-        live = research_enabled_for(self._settings, cleaned_prompt)
+        live = research_enabled_for(self._settings, cleaned_prompt, reference_documents)
         snapshot = None
         if live:
             run_deadline_monotonic = time.monotonic() + min(
@@ -559,6 +559,14 @@ class NetworkRunner:
                     settings=self._settings, deadline=run_deadline_monotonic,
                 )
                 retrieved = await snapshot.ingest(self._db, resolved_run_id)
+                if not self._settings.enable_web_research:
+                    from crewforge.research.fx_release import release_fx
+
+                    return await release_fx(
+                        snapshot, retrieved, db=self._db, run_id=resolved_run_id,
+                        prompt=cleaned_prompt, mode="network", provider=self._provider,
+                        created_at=created_at, freshness_days=self._settings.live_freshness_days,
+                    )
                 if not snapshot.records_request:
                     ingested_docs.extend(retrieved)
 

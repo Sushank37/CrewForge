@@ -112,6 +112,20 @@ async def endpoint(url: httpx.URL, resolver: Resolver) -> str:
     return str(ipaddress.ip_address(addresses[0]))
 
 
+def source_attribution(url: str, primary_hosts: Iterable[str] = ()) -> str:
+    """Describe the final publisher, only assigning roles for known domains and paths."""
+    parts = urlsplit(url)
+    host = (parts.hostname or "").lower().rstrip(".")
+    official = ("un.org", "bankofengland.co.uk", "python.org", *primary_hosts)
+    if host.endswith((".gov", ".gov.uk", ".int")) or any(
+        host == parent or host.endswith("." + parent) for parent in official
+    ):
+        return "Official domain"
+    if host in {"apnews.com", "www.apnews.com"} and parts.path.startswith("/article/"):
+        return "Secondary source"
+    return "Web source"
+
+
 async def select_sources(
     result: SearchResult,
     *,
@@ -136,7 +150,7 @@ async def select_sources(
                 rejected.append(("discovery candidate", "disallowed URL"))
             continue
         host = url.raw_host.decode()
-        official = host.endswith((".gov", ".int", ".gov.uk")) or host in primary
+        official = source_attribution(str(url), primary) == "Official domain"
         score = relevance(query, f"{host} {url.path} {item.title or ''}")
         ranked.append((-score, idx >= min(len(result.citations), 64), not official, idx, url, item))
     selected: list[Candidate] = []
@@ -250,7 +264,7 @@ class SecureFetcher:
                 if robots and r.status_code in (404, 410):
                     return r.status_code, "", b""
                 if r.status_code in (408, 429, 500, 502, 503, 504):
-                    raise Transient(f"Source HTTP {r.status_code}")
+                    raise Transient(f"Transient source HTTP {r.status_code}")
                 if r.status_code != 200:
                     raise FetchError(f"Source HTTP {r.status_code}")
                 mime = r.headers.get("content-type", "").split(";")[0].strip().lower()
@@ -279,7 +293,9 @@ class SecureFetcher:
             self.failures.move_to_end(bucket)
             if len(self.failures) > 256:
                 self.failures.popitem(last=False)
-            raise Transient("Transient DNS, transport or source failure") from exc
+            if isinstance(exc, Transient):
+                raise  # Preserve our sanitised HTTP status after the bounded retry.
+            raise Transient("Transient DNS or transport failure") from exc
 
     async def fetch(self, run_id: str, value: str) -> Page:
         original = canonical(value, self.blocked_hosts)

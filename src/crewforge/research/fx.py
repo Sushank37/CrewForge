@@ -24,11 +24,11 @@ class LiveFact(BaseModel):
     retrieved_at: datetime
     content_hash: str
 
-    def render(self, *, assumed_usd: bool = False) -> str:
+    def render(self, *, assumed_usd: bool = False, heading: str = "Live data") -> str:
         amount = Decimal(self.args["amount"])
         base = self.args["base"]
         lines = [
-            "**Live data**",
+            f"**{heading}**",
             f"{self.source_name} reference rate dated {self.as_of}: "
             f"1 {base} = {self.reference_rate:f} {self.unit}.",
             f"{amount:,f} {base} × {self.reference_rate:f} = {self.value:,f} {self.unit}.",

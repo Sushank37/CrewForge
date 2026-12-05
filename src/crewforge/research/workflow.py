@@ -23,7 +23,13 @@ from crewforge.core.budget import BudgetError
 from crewforge.research.currencies import fx_intent, parse_fx
 from crewforge.research.evidence import Snapshot, fx_passages
 from crewforge.research.extract import extract
-from crewforge.research.fetch import FetchError, FetchState, SecureFetcher, select_sources
+from crewforge.research.fetch import (
+    FetchError,
+    FetchState,
+    SecureFetcher,
+    select_sources,
+    source_attribution,
+)
 from crewforge.research.fx import fx_rate
 from crewforge.research.routing import INVENTORY, needs_research, request_scopes
 from crewforge.schemas import ExecutionEvent
@@ -207,9 +213,16 @@ class ResearchWindow:
                 start,
             )
         local, external = request_scopes(prompt)
-        direct = parse_fx(external) if settings.enable_live_fx else None
+        direct = (
+            parse_fx(external, standalone=not settings.enable_web_research)
+            if settings.enable_live_fx
+            else None
+        )
         if direct:
             plan = ResearchPlan(actions=[FX(tool="fx_rate", **direct)])
+        elif not settings.enable_web_research:
+            await issue("fx_rate", "Frankfurter", "no unambiguous currency pair", start)
+            return
         else:
             try:
                 result = await executor.execute_structured(
@@ -338,7 +351,6 @@ class ResearchWindow:
                 continue
             if not urls:
                 await issue(a.tool, f"Discovery for “{a.query}”", "no usable sources", start)
-            had_failure = False
             for item in urls:
                 if item.url in seen or pages >= 6:
                     await event(
@@ -376,17 +388,10 @@ class ResearchWindow:
                         )
                     if not pieces:
                         raise FetchError("No usable passages")
-                    attribution = (
-                        "Official domain"
-                        if host.endswith((".gov", ".gov.uk", ".int"))
-                        else "Secondary source"
-                        if had_failure
-                        else "Web source"
-                    )
+                    attribution = source_attribution(page.url)
                     snap.passages.extend(replace(p, attribution=attribution) for p in pieces)
                     await event(
                         "fetch", "ok", domain=host, started=start, content_hash=page.content_hash
                     )
                 except Exception as exc:
-                    had_failure = True
                     await issue("fetch", host, reason(exc), start)

@@ -194,6 +194,11 @@ async def execute(tmp_path, mode, *, budget=None, concurrent=False):
                     []
                     if mode in ("empty", "method", "unconfirmed_method")
                     else [
+                        Candidate(url="https://blocked.example/report"),
+                        Candidate(url="https://www.un.org/pga/81/sg-selection/"),
+                    ]
+                    if mode == "un"
+                    else [
                         Candidate(url="https://lab.gov/data"),
                         Candidate(url="https://office.org/entry"),
                     ]
@@ -212,6 +217,14 @@ async def execute(tmp_path, mode, *, budget=None, concurrent=False):
                 200, text="User-agent: *\nDisallow: /data" if mode == "robots" else ""
             )
         fetches.append(req.headers["host"])
+        if mode == "un":
+            if req.headers["host"] == "blocked.example":
+                return httpx.Response(403)
+            return httpx.Response(
+                200,
+                text="<p>The General Assembly announced the selection.</p>",
+                headers={"content-type": "text/html"},
+            )
         if req.headers["host"] == "api.frankfurter.dev":
             assert str(req.url.query.decode()) == "providers=ecb"
             return httpx.Response(
@@ -434,3 +447,15 @@ async def test_independent_mixed_question_survives_only_with_reviewer_confirmati
     [(result, _)], _, _, _ = await execute(tmp_path, mode)
     assert ("Maintenance planning starts" in result["answer"]) is kept
     assert "no usable sources" in result["answer"]
+
+
+async def test_un_general_assembly_after_failed_fetch(tmp_path):
+    [(result, _)], _, hosts, _ = await execute(tmp_path, "un")
+    assert hosts == ["blocked.example", "www.un.org"]
+    assembly = [
+        e
+        for e in result["evidence"]
+        if e["source_ref"] == "https://www.un.org/pga/81/sg-selection/"
+    ]
+    assert assembly and all("Official domain" in e["excerpt"] for e in assembly)
+    assert "Secondary source" not in result["answer"]

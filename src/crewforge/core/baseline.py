@@ -230,7 +230,7 @@ class BaselineRunner:
         deadline = time.monotonic() + self._settings.run_deadline_seconds if compact else None
         parsed: BaselineModelOutput | None = None
 
-        live = research_enabled_for(self._settings, cleaned_prompt)
+        live = research_enabled_for(self._settings, cleaned_prompt, reference_documents)
         snapshot = None
         if live:
             deadline = time.monotonic() + min(
@@ -287,6 +287,14 @@ class BaselineRunner:
                     settings=self._settings, deadline=deadline,
                 )
                 retrieved = await snapshot.ingest(self._db, resolved_run_id)
+                if not self._settings.enable_web_research:
+                    from crewforge.research.fx_release import release_fx
+
+                    return await release_fx(
+                        snapshot, retrieved, db=self._db, run_id=resolved_run_id,
+                        prompt=cleaned_prompt, mode="baseline", provider=self._provider,
+                        created_at=created_at, freshness_days=self._settings.live_freshness_days,
+                    )
                 if not snapshot.records_request:
                     ingested_evidence.extend(retrieved)
             local_only = snapshot and snapshot.records_request

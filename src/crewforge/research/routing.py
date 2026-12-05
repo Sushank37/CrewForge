@@ -4,7 +4,7 @@ import re
 from contextvars import ContextVar
 from functools import wraps
 
-from crewforge.research.currencies import fx_intent
+from crewforge.research.currencies import fx_intent, parse_fx
 
 live_call_limit: ContextVar[int | None] = ContextVar("live_call_limit", default=None)
 
@@ -43,7 +43,15 @@ def request_scopes(prompt: str) -> tuple[str, str]:
     return "", prompt
 
 
-def research_enabled_for(settings, prompt):
+def research_enabled_for(settings, prompt, reference_documents=None):
+    if not settings.enable_web_research:
+        return bool(
+            settings.enable_live_fx
+            and not reference_documents
+            and not settings.reference_documents
+            and parse_fx(prompt, standalone=True)
+        )
+
     _, external = request_scopes(prompt)
     return needs_research(prompt) and (
         settings.enable_live_fx if fx_intent(external) else settings.enable_web_research
@@ -70,7 +78,7 @@ def needs_research(prompt: str) -> bool:
 def bounded_live_run(fn):
     @wraps(fn)
     async def run(self, prompt, **kwargs):
-        if not research_enabled_for(self._settings, prompt):
+        if not research_enabled_for(self._settings, prompt, kwargs.get("reference_documents")):
             return await fn(self, prompt, **kwargs)
         token = live_call_limit.set(self._settings.live_max_model_calls)
         try:
