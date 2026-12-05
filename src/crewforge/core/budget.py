@@ -224,6 +224,39 @@ class UnifiedBudgetAuthority:
                 (migration_finished-schema_ready)*1000, (time.monotonic()-migration_finished)*1000,
             )
 
+    def _check_live_limits(
+        self, conn: sqlite3.Connection, category: str, run_id: str, cost: float, now: str,
+    ) -> None:
+        # In the SAME immediate transaction as the reservation. Keep slots for
+        # ambiguous or interrupted attempts, even across process restarts.
+        row = conn.execute("""
+            WITH live AS (
+                SELECT run_id, created_at, allocation_category,
+                    CASE WHEN status = 'reserved' THEN reserved_cost_usd
+                         WHEN status IN ('reconciled','unknown')
+                         THEN COALESCE(actual_cost_usd,reserved_cost_usd) ELSE 0 END AS cost
+                FROM canonical_budget_ledger
+                WHERE allocation_category IN
+                    ('live_search_0','live_search_1','live_search_2','live_fetch')
+                      AND status != 'released'
+            )
+            SELECT COALESCE(SUM(CASE WHEN run_id=? THEN cost END),0),
+                   COALESCE(SUM(CASE WHEN substr(created_at,1,10)=? THEN cost END),0),
+                   COALESCE(SUM(CASE WHEN run_id=? THEN CASE allocation_category
+                     WHEN 'live_search_1' THEN 1 WHEN 'live_search_2' THEN 2 ELSE 0 END END),0),
+                   COUNT(CASE WHEN run_id=? AND allocation_category='live_fetch' THEN 1 END)
+            FROM live
+        """, (run_id, now[:10], run_id, run_id)).fetchone()
+        for spent, cap in ((row[0], self._settings.live_max_cost_per_run_usd),
+                           (row[1], self._settings.live_daily_cap_usd)):
+            if spent >= cap or spent + cost > cap + 1e-12:
+                raise BudgetConstraintError("Live research run or UTC daily cap reached.")
+        actions = {"live_search_1": 1, "live_search_2": 2}.get(category, 0)
+        if actions and row[2] + actions > 2:
+            raise BudgetConstraintError("Live research search-action slots exhausted.")
+        if category == "live_fetch" and row[3] >= 6:
+            raise BudgetConstraintError("Live research page slots exhausted.")
+
     def reserve_sync(
         self,
         *,
@@ -260,6 +293,11 @@ class UnifiedBudgetAuthority:
                 if deadline is not None and time.monotonic() >= deadline:
                     raise ReservationTimeoutError("Canonical reservation expired after BEGIN.")
                 phase = time.monotonic()
+                if allocation_category in ("live_search_1", "live_search_2", "live_fetch"):
+                    now = datetime.now(UTC).isoformat()
+                    self._check_live_limits(
+                        conn, allocation_category, run_id, estimated_cost_usd, now,
+                    )
                 if is_paid_provider:
                     # 1. Global protected reserve check ($6.10 - $4.00 = $2.10 spendable ceiling)
                     max_spendable = max(
@@ -388,6 +426,7 @@ class UnifiedBudgetAuthority:
         actual_cost_usd: float | None,
         retries: int = 0,
         notes: str | None = None,
+        confirmed_search_actions: int | None = None,
     ) -> None:
         """Update reservation outcome atomically in the canonical ledger."""
         now = datetime.now(UTC).isoformat()
@@ -402,6 +441,13 @@ class UnifiedBudgetAuthority:
                     """,
                     (status, actual_cost_usd, retries, notes, now, reservation_id),
                 )
+                if confirmed_search_actions is not None:
+                    # At or over two, no further searches may be admitted in this run.
+                    conn.execute("""
+                        UPDATE canonical_budget_ledger SET allocation_category=?
+                        WHERE reservation_id=? AND allocation_category IN
+                            ('live_search_0','live_search_1','live_search_2')
+                    """, (f"live_search_{min(confirmed_search_actions, 2)}", reservation_id))
                 conn.commit()
             finally:
                 conn.close()
@@ -528,6 +574,7 @@ class UnifiedBudgetAuthority:
         actual_cost_usd: float | None,
         retries: int = 0,
         notes: str | None = None,
+        confirmed_search_actions: int | None = None,
     ) -> None:
         await asyncio.to_thread(
             self.reconcile_sync,
@@ -536,6 +583,7 @@ class UnifiedBudgetAuthority:
             actual_cost_usd=actual_cost_usd,
             retries=retries,
             notes=notes,
+            confirmed_search_actions=confirmed_search_actions,
         )
 
     async def get_summary(self) -> dict[str, Any]:
@@ -631,6 +679,29 @@ class BudgetManager:
             )
         return pricing.estimate_cost_usd(usage.input_tokens, usage.output_tokens), True
 
+    async def admit_live_fetch(self, run_id: str) -> None:
+        """Consume one free page slot. Robots, redirects and retries belong to that slot."""
+        if not self._settings.enable_live_tools:
+            raise BudgetError("Live tools are disabled.")
+        rid = f"fetch_{uuid4().hex}"
+        try:
+            await self._authority.reserve(
+                reservation_id=rid, run_id=run_id, provider="live_http", model="none",
+                is_paid_provider=False, estimated_cost_usd=0, call_units=0,
+                allocation_category="live_fetch",
+            )
+        except BudgetConstraintError as exc:
+            raise BudgetExceededError(str(exc)) from exc
+        await self._authority.reconcile(reservation_id=rid, status="reconciled", actual_cost_usd=0)
+
+    def live_search_limit(self, requested: int | None) -> int:
+        if not self._settings.enable_live_tools:
+            raise BudgetError("Live tools are disabled.")
+        limit = self._settings.live_search_max_tool_calls if requested is None else requested
+        if type(limit) is not int or not 1 <= limit <= 2:
+            raise ValueError("max_tool_calls must be 1 or 2.")
+        return limit
+
     async def reserve_call(
         self,
         *,
@@ -645,6 +716,7 @@ class BudgetManager:
         max_output_tokens: int | None = None,
         call_units: int = 1,
         allocation_category: str = "general",
+        search_actions: int = 0,
         run_deadline_monotonic: float | None = None,
     ) -> BudgetReservation:
         """Atomically check run/cumulative caps and persist a single-attempt reservation."""
@@ -664,13 +736,22 @@ class BudgetManager:
         )
         estimated_input = estimate_token_count(combined_input)
 
-        reserved_cost = self.estimate_worst_case_cost_usd(
-            provider=provider,
-            model=model,
-            is_paid_provider=is_paid_provider,
-            estimated_input_tokens=estimated_input,
-            max_output_tokens=max_out,
-        )
+        if search_actions:
+            self.live_search_limit(search_actions)
+            allocation_category = f"live_search_{search_actions}"
+            # Use a byte-bound for our query, tool-format overhead and the full
+            # hosted context for each allowed action (including cache writes).
+            estimated_input = len(combined_input.encode()) + 2048 + 131072 * search_actions
+            pricing = self.get_pricing(model)
+            if pricing is None:
+                raise UnknownModelPricingError("No pricing configured for hosted search.")
+            reserved_cost = pricing.estimate_cost_usd(math.ceil(estimated_input * 2.5), max_out)
+            reserved_cost += search_actions * self._settings.live_search_fee_usd
+        else:
+            reserved_cost = self.estimate_worst_case_cost_usd(
+                provider=provider, model=model, is_paid_provider=is_paid_provider,
+                estimated_input_tokens=estimated_input, max_output_tokens=max_out,
+            )
 
         reservation = BudgetReservation(
             run_id=run_id,
@@ -737,12 +818,31 @@ class BudgetManager:
             raise BudgetExceededError("Budget reservation expired before model dispatch.")
         return reservation.model_copy(update={"timing_ms": timing})
 
+    def price_search_usage(
+        self, reservation: BudgetReservation, usage: UsageMetrics, actions: int,
+        *, cache_writes_short: int, cache_writes_long: int,
+    ) -> UsageMetrics:
+        pricing = self.get_pricing(reservation.model)
+        if not pricing or not usage.usage_reported:
+            raise BudgetError("Cannot price incomplete search usage.")
+        ordinary = (usage.input_tokens - usage.cached_input_tokens
+                    - cache_writes_short - cache_writes_long)
+        if min(ordinary, cache_writes_short, cache_writes_long) < 0:
+            raise BudgetError("Inconsistent search cache counters.")
+        # Conservative ordinary input price for cache reads unless customized.
+        weighted = (ordinary + usage.cached_input_tokens * pricing.cached_input_multiplier
+                    + cache_writes_short * 1.25 + cache_writes_long * 2.5)
+        cost = ((weighted * pricing.input_per_1m + usage.output_tokens * pricing.output_per_1m)
+                / 1_000_000 + actions * self._settings.live_search_fee_usd)
+        return usage.model_copy(update={"actual_cost_usd": cost})
+
     async def reconcile_success(
         self,
         reservation: BudgetReservation,
         usage: UsageMetrics,
         *,
         operation: str = "generate",
+        confirmed_search_actions: int | None = None,
     ) -> UsageMetrics:
         """Reconcile a completed attempt with actual usage (or conservative fallback if missing)."""
         actual_cost, usage_known = self.compute_actual_cost_usd(
@@ -791,6 +891,7 @@ class BudgetManager:
                 status=status,
                 actual_cost_usd=actual_cost,
                 retries=reconciled_usage.retries,
+                confirmed_search_actions=confirmed_search_actions,
                 notes=notes,
             )
         return reconciled_usage
@@ -805,6 +906,7 @@ class BudgetManager:
         latency_ms: float = 0.0,
         operation: str = "generate",
         reason: str = "",
+        confirmed_search_actions: int | None = None,
     ) -> None:
         """Reconcile a failed or cancelled attempt.
 
@@ -836,6 +938,10 @@ class BudgetManager:
         else:
             status = "unknown"
             actual_cost = reservation.reserved_cost_usd
+            if confirmed_search_actions is not None:
+                reserved_actions = int(reservation.allocation_category.rsplit("_", 1)[1])
+                excess = max(0, confirmed_search_actions - reserved_actions)
+                actual_cost += excess * self._settings.live_search_fee_usd
             outcome = "unknown_billing"
 
         safe_reason = sanitize_error_message(reason) if reason else None
@@ -862,6 +968,7 @@ class BudgetManager:
                 status=status,
                 actual_cost_usd=actual_cost,
                 retries=retries,
+                confirmed_search_actions=confirmed_search_actions,
                 notes=safe_reason,
             )
 

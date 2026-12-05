@@ -77,6 +77,8 @@ class ModelPricing(BaseModel):
     input_per_1m: float = Field(ge=0.0)
     output_per_1m: float = Field(ge=0.0)
 
+    cached_input_multiplier: float = Field(default=1.0, ge=0, le=1)
+
     def estimate_cost_usd(self, input_tokens: int, output_tokens: int) -> float:
         """Estimate cost in USD for the given token counts."""
         if input_tokens < 0 or output_tokens < 0:
@@ -125,6 +127,11 @@ class CrewForgeSettings(BaseSettings):
     enable_v62_collaboration: bool = False
     enable_v7_collaboration: bool = False
     enable_compact_construction: bool = False
+    enable_live_tools: bool = False
+    live_search_max_tool_calls: int = Field(default=1, ge=1, le=2)
+    live_search_fee_usd: float = Field(default=0.01, ge=0, allow_inf_nan=False)
+    live_max_cost_per_run_usd: float = Field(default=0.15, ge=0, allow_inf_nan=False)
+    live_daily_cap_usd: float = Field(default=0.60, ge=0, allow_inf_nan=False)
     enable_draft_verify: bool = False
     draft_verify_mode: Literal["advisory", "strict"] = "advisory"
     draft_verify_strategy: Literal[

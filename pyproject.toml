@@ -8,6 +8,8 @@ dependencies = [
     "httpx==0.28.1",
     "mcp==1.30.0",
     "openai==2.54.0",
+    "protego>=0.5,<0.7",
+    "publicsuffixlist>=1.0,<2",
     "pydantic==2.14.4",
     "pydantic-settings==2.16.3",
     "starlette==1.10.0",

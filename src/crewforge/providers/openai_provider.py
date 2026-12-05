@@ -6,7 +6,7 @@ import asyncio
 import json
 import logging
 import time
-from typing import Any, TypeVar
+from typing import Any, Literal, TypeVar
 from urllib.parse import urlparse
 
 import openai
@@ -15,6 +15,7 @@ from openai.lib._pydantic import to_strict_json_schema
 from pydantic import BaseModel, ValidationError
 
 from crewforge.config import CrewForgeSettings, ProviderType
+from crewforge.core.budget import BudgetManager
 from crewforge.providers.base import (
     ModelProvider,
     ProviderConfigurationError,
@@ -34,6 +35,7 @@ from crewforge.providers.groq_quota import (
     run_deadline_var,
     wait_observer_var,
 )
+from crewforge.research.discovery import SearchResult, receipt_sources
 from crewforge.schemas import UsageMetrics
 
 logger = logging.getLogger("crewforge.providers.openai")
@@ -470,6 +472,110 @@ class OpenAIProvider(ModelProvider):
         if temperature is not None and self.supports_temperature:
             kwargs["temperature"] = temperature
         return kwargs
+
+    async def web_search(
+        self,
+        query: str,
+        *,
+        run_id: str,
+        budget: BudgetManager,
+        search_context_size: Literal["low", "medium", "high"] = "low",
+        max_tool_calls: int | None = None,
+        run_deadline_monotonic: float | None = None,
+    ) -> SearchResult:
+        """A single budgeted Responses request. Discard the generated answer."""
+        if self._use_chat_completions or self.provider_name != "openai":
+            raise ValueError("Hosted web search requires the OpenAI Responses adapter.")
+        if (
+            not query.strip()
+            or len(query) > 2048
+            or search_context_size not in ("low", "medium", "high")
+        ):
+            raise ValueError("Invalid search query or context size.")
+        limit = budget.live_search_limit(max_tool_calls)
+        kwargs = self._build_common_kwargs(
+            prompt=query, system_prompt=None, max_output_tokens=512, temperature=None
+        )
+        reservation = await budget.reserve_call(
+            run_id=run_id,
+            provider=self.provider_name,
+            model=self.model_name,
+            is_paid_provider=True,
+            prompt_text=query,
+            max_output_tokens=512,
+            search_actions=limit,
+            run_deadline_monotonic=run_deadline_monotonic,
+        )
+        started = time.monotonic()
+        priced = None
+        count = None
+        try:
+            deadline = started + self._timeout_seconds
+            if run_deadline_monotonic is not None:
+                deadline = min(deadline, run_deadline_monotonic)
+            client = self._client.with_options(max_retries=0)
+            async with asyncio.timeout(max(0, deadline - time.monotonic())):
+                response = await client.responses.create(
+                    **kwargs,
+                    tools=[{"type": "web_search", "search_context_size": search_context_size}],
+                    include=["web_search_call.action.sources"],
+                    tool_choice={"type": "web_search"},
+                    max_tool_calls=limit,
+                    store=False,
+                    service_tier="default",
+                )
+            if not response.output or response.status != "completed":
+                raise ValueError("Incomplete hosted search receipt; billing outcome uncertain.")
+            count = sum(item.type == "web_search_call" for item in response.output)
+            usage = self._extract_usage(response, 0, (time.monotonic() - started) * 1000)
+            details = (
+                response.usage.model_dump().get("input_tokens_details") or {}
+                if response.usage
+                else {}
+            )
+            writes = details.get("cache_write_tokens") or 0
+            ttl = details.get("cache_write_tokens_details") or {}
+            short = ttl.get("ttl_30m_tokens") or 0
+            long = ttl.get("ttl_12h_tokens") or 0
+            if short + long != writes:
+                raise ValueError("Incomplete search cache receipt.")
+            priced = budget.price_search_usage(
+                reservation, usage, count, cache_writes_short=short, cache_writes_long=long
+            )
+            if count > limit:
+                raise ValueError("Provider exceeded max_tool_calls; search results discarded.")
+            sources, citations = receipt_sources(response.output)
+            result = SearchResult(
+                sources=sources,
+                citations=citations,
+                search_actions=count,
+                usage=priced,
+                returned_model=response.model,
+            )
+        except (Exception, asyncio.CancelledError) as exc:
+            reason = (
+                f"Provider reported {count} search actions above limit {limit}."
+                if count is not None and count > limit
+                else type(exc).__name__
+            )
+            await budget.reconcile_failure(
+                reservation,
+                billing_known_unbilled=False,
+                usage=priced,
+                operation="web_search",
+                reason=reason,
+                confirmed_search_actions=count,
+            )
+            if isinstance(exc, openai.APIError):
+                raise self._translate_sdk_error(exc) from exc
+            raise
+        result.usage = await budget.reconcile_success(
+            reservation,
+            priced,
+            operation="web_search",
+            confirmed_search_actions=count,
+        )
+        return result
 
     async def generate_text(
         self,
