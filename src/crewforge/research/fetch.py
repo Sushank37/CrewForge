@@ -9,7 +9,7 @@ import socket
 import time
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable, Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from urllib.parse import parse_qsl, urljoin, urlsplit
 
@@ -117,6 +117,7 @@ async def select_sources(
     primary_hosts: Iterable[str] = (),
     blocked_hosts: Iterable[str] = (),
     limit: int = 6,
+    rejected: list[tuple[str, str]] | None = None,
     resolver: Resolver = dns,
 ) -> list[Candidate]:
     if not 0 <= limit <= 6:
@@ -128,6 +129,9 @@ async def select_sources(
         try:
             url = canonical(item.url, blocked)
         except FetchError:
+            if rejected is not None:
+                # Never echo a malformed URL, credentials, path or query string.
+                rejected.append(("discovery candidate", "disallowed URL"))
             continue
         host = url.raw_host.decode()
         official = host.endswith((".gov", ".int")) or host in primary
@@ -146,6 +150,8 @@ async def select_sources(
             async with asyncio.timeout(min(1, deadline - time.monotonic())):
                 await endpoint(url, resolver)
         except (ValueError, OSError):
+            if rejected is not None:
+                rejected.append((host, "DNS failed or destination was blocked"))
             continue
         seen.add(domain)
         selected.append(Candidate(url=str(url), title=item.title))
@@ -164,6 +170,12 @@ class Page:
         return hashlib.sha256(self.body).hexdigest()
 
 
+@dataclass
+class FetchState:
+    pages: OrderedDict[str, tuple[float, Page]] = field(default_factory=OrderedDict)
+    failures: OrderedDict[tuple[str, bool], tuple[int, float]] = field(default_factory=OrderedDict)
+
+
 class SecureFetcher:
     def __init__(
         self,
@@ -172,6 +184,7 @@ class SecureFetcher:
         resolver: Resolver = dns,
         transport: httpx.AsyncBaseTransport | None = None,
         timeout: float = 12,
+        state: FetchState | None = None,
         blocked_hosts: Iterable[str] = (),
     ):
         self.blocked_hosts = tuple(name.lower() for name in blocked_hosts)
@@ -179,8 +192,9 @@ class SecureFetcher:
         self.resolve = resolver
         self.transport = transport
         self.timeout = timeout
-        self.cache: OrderedDict[str, tuple[float, Page]] = OrderedDict()
-        self.failures: OrderedDict[tuple[str, bool], tuple[int, float]] = OrderedDict()
+        state = state or FetchState()
+        self.cache = state.pages
+        self.failures = state.failures
 
     async def _get(self, url: httpx.URL, *, robots: bool) -> tuple[int, str, bytes]:
         host = url.raw_host.decode()

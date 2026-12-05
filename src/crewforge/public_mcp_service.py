@@ -41,6 +41,7 @@ from crewforge.core.budget import BudgetManager, UnifiedBudgetAuthority
 from crewforge.core.orchestrator import NetworkRunner
 from crewforge.core.retrieval import ReferenceDocument
 from crewforge.providers.base import ModelProvider
+from crewforge.research.workflow import ResearchWindow
 from crewforge.schemas import RunResult, RunStatus
 from crewforge.storage.database import Database
 from crewforge.tools.arithmetic import split_prompt_clauses
@@ -222,6 +223,7 @@ class PublicJobManager:
                 "pricing_json": merged_pricing,
             }
         )
+        self.research_window = ResearchWindow() if self.settings.enable_live_tools else None
         self.db_path = resolved_db
         self.budget_db_path = resolved_budget_db
         self._provider_factory = provider_factory
@@ -744,6 +746,7 @@ class PublicJobManager:
                     runner = NetworkRunner(
                         provider=provider,
                         database=db,
+                        research_window=self.research_window,
                         budget_manager=budget,
                         settings=self.settings,
                     )
@@ -756,6 +759,7 @@ class PublicJobManager:
                     baseline = BaselineRunner(
                         provider=provider,
                         database=db,
+                        research_window=self.research_window,
                         budget_manager=budget,
                         settings=self.settings,
                     )
@@ -1258,6 +1262,7 @@ class PublicJobManager:
                 "actor": ev.actor,
                 "message": sanitize_error_message(ev.message),
                 "created_at": ev.created_at.isoformat(),
+                **({"details": ev.payload} if ev.event_type == "live_research" else {}),
                 **({"details": {
                     key: ev.payload[key] for key in (
                         "draft_source", "claims", "claim_indices", "verdicts",

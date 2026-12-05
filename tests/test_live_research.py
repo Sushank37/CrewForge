@@ -139,6 +139,7 @@ async def test_search_fee_reserved_then_reconciled(setup_budget, tmp_path):
 
     def handler(req):
         data = json.loads(req.content)
+        assert data["max_output_tokens"] == 256
         assert data["tools"] == [{"type": "web_search", "search_context_size": "low"}]
         assert data["include"] == ["web_search_call.action.sources"]
         assert data["max_tool_calls"] == 2

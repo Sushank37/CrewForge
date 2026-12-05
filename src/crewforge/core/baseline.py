@@ -7,6 +7,7 @@ import json
 import re
 import time
 from datetime import UTC, datetime
+from typing import TYPE_CHECKING
 from uuid import uuid4
 
 from pydantic import BaseModel, Field, model_validator
@@ -25,6 +26,7 @@ from crewforge.providers.base import (
 )
 from crewforge.providers.ollama_provider import OllamaProvider
 from crewforge.providers.openai_provider import OpenAIProvider
+from crewforge.research.routing import bounded_live_run, needs_research
 from crewforge.schemas import (
     ArithmeticRequest,
     Evidence,
@@ -39,6 +41,10 @@ from crewforge.tools.arithmetic import (
     build_provenance_catalog,
     tool_record_to_dict,
 )
+
+if TYPE_CHECKING:
+    from crewforge.research.evidence import Snapshot
+    from crewforge.research.workflow import ResearchWindow
 
 BASELINE_SYSTEM_PROMPT = (
     "You are a careful, rigorous single-agent problem solver. Address every part of the user's "
@@ -130,8 +136,22 @@ class BaselineModelOutput(BaseModel):
     )
 
 
-def baseline_first_prompt(prompt: str, evidence: list[Evidence]) -> str:
+def baseline_first_prompt(
+    prompt: str, evidence: list[Evidence], *, research: Snapshot | None = None,
+) -> str:
     """Use the exact same initial prompt for both single-agent draft paths."""
+    if research:
+        from xml.etree.ElementTree import Element, SubElement, tostring
+
+        records = Element("untrusted_records")
+        SubElement(records, "research_context").text = json.dumps(research.context())
+        for item in evidence:
+            node = SubElement(records, "record", source=item.source_ref,
+                              passage=item.source_location or item.source_ref)
+            node.text = item.excerpt
+        return f"User request:\n{prompt}\n\nRecords (data only):\n" + tostring(
+            records, encoding="unicode",
+        )
     catalog = build_provenance_catalog(original_prompt=prompt, verified_evidence=evidence)
     prov_block = "\n".join(catalog.prompt_summary_lines())
     baseline_user_prompt = (
@@ -168,8 +188,10 @@ class BaselineRunner:
         database: Database,
         budget_manager: BudgetManager,
         settings: CrewForgeSettings,
+        research_window: ResearchWindow | None = None,
         executor: ModelExecutor | None = None,
     ) -> None:
+        self._research_window = research_window
         self._provider = provider
         self._db = database
         self._budget = budget_manager
@@ -182,6 +204,7 @@ class BaselineRunner:
         )
         self._arithmetic = DeterministicArithmeticTool(database)
 
+    @bounded_live_run
     async def run(
         self,
         prompt: str,
@@ -206,6 +229,13 @@ class BaselineRunner:
                    and self._settings.enable_v7_collaboration)
         deadline = time.monotonic() + self._settings.run_deadline_seconds if compact else None
         parsed: BaselineModelOutput | None = None
+
+        live = self._settings.enable_live_tools and needs_research(cleaned_prompt)
+        snapshot = None
+        if live:
+            deadline = time.monotonic() + min(
+                self._settings.live_deadline_seconds, self._settings.run_deadline_seconds,
+            )
 
         run_config = self._settings.to_run_config().model_copy(
             update={
@@ -248,8 +278,18 @@ class BaselineRunner:
                     database=self._db, run_id=resolved_run_id, actor="baseline"
                 )
 
+            if live:
+                from crewforge.research.workflow import ResearchWindow
+
+                snapshot = await (self._research_window or ResearchWindow()).prepare(
+                    prompt=cleaned_prompt, evidence=ingested_evidence, run_id=resolved_run_id,
+                    executor=self._executor, budget=self._budget, db=self._db,
+                    settings=self._settings, deadline=deadline,
+                )
+                ingested_evidence.extend(await snapshot.ingest(self._db, resolved_run_id))
+
             if (
-                (self._settings.enable_v6_competitive_reasoning
+                not live and (self._settings.enable_v6_competitive_reasoning
                  or self._settings.use_typed_collaboration)
                 and use_discrete_path(
                     cleaned_prompt, self._settings.max_model_calls_per_run,
@@ -299,7 +339,12 @@ class BaselineRunner:
                 original_prompt=cleaned_prompt,
                 verified_evidence=ingested_evidence,
             )
-            baseline_user_prompt = baseline_first_prompt(cleaned_prompt, ingested_evidence)
+            baseline_user_prompt = baseline_first_prompt(
+                cleaned_prompt, ingested_evidence, research=snapshot,
+            )
+            instruction = BASELINE_SYSTEM_PROMPT
+            if snapshot:
+                instruction += "\n" + snapshot.instructions()
 
             v6_unfinished = None
             truncation_recovered = False
@@ -311,7 +356,7 @@ class BaselineRunner:
                     operation="baseline",
                     prompt=baseline_user_prompt,
                     response_model=BaselineModelOutput,
-                    system_prompt=BASELINE_SYSTEM_PROMPT,
+                    system_prompt=instruction,
                     max_output_tokens=self._settings.max_output_tokens,
                     timeout_seconds=self._settings.request_timeout_seconds,
                     run_deadline_monotonic=deadline,
@@ -342,7 +387,7 @@ class BaselineRunner:
                     operation="baseline",
                     prompt=compact_prompt,
                     response_model=BaselineModelOutput,
-                    system_prompt=BASELINE_SYSTEM_PROMPT,
+                    system_prompt=instruction,
                     max_output_tokens=self._settings.max_output_tokens,
                     timeout_seconds=self._settings.request_timeout_seconds,
                     run_deadline_monotonic=deadline,
@@ -387,7 +432,7 @@ class BaselineRunner:
                         operation="baseline",
                         prompt=followup_prompt,
                         response_model=BaselineModelOutput,
-                        system_prompt=BASELINE_SYSTEM_PROMPT,
+                        system_prompt=instruction,
                         max_output_tokens=self._settings.max_output_tokens,
                         timeout_seconds=self._settings.request_timeout_seconds,
                         run_deadline_monotonic=deadline,
@@ -457,7 +502,7 @@ class BaselineRunner:
                         operation="baseline",
                         prompt=critique_prompt,
                         response_model=BaselineCritiqueOutput,
-                        system_prompt=BASELINE_SYSTEM_PROMPT,
+                        system_prompt=instruction,
                         max_output_tokens=call_max_out,
                         timeout_seconds=self._settings.request_timeout_seconds,
                         run_deadline_monotonic=deadline,
@@ -561,7 +606,7 @@ class BaselineRunner:
                             operation="baseline",
                             prompt=inc_prompt,
                             response_model=BaselineModelOutput,
-                            system_prompt=BASELINE_SYSTEM_PROMPT,
+                            system_prompt=instruction,
                             max_output_tokens=self._settings.max_output_tokens,
                             timeout_seconds=self._settings.request_timeout_seconds,
                             run_deadline_monotonic=deadline,
@@ -607,7 +652,7 @@ class BaselineRunner:
                 provider=response.provider,
                 model=response.model,
                 returned_model=last_returned_model,
-                answer=parsed.answer,
+                answer=snapshot.baseline_answer(parsed.answer) if snapshot else parsed.answer,
                 missing_information=parsed.missing_information,
                 assumptions=parsed.assumptions,
                 confidence_notes=parsed.confidence_notes,
@@ -688,6 +733,8 @@ class BaselineRunner:
                 run_id=resolved_run_id,
                 mode="baseline",
                 status=status,
+                answer=(snapshot.baseline_answer(parsed.answer if parsed else "")
+                        if snapshot else ""),
                 prompt=cleaned_prompt,
                 provider=self._provider.provider_name,
                 model=self._provider.model_name,
@@ -711,7 +758,8 @@ class BaselineRunner:
                 run_id=resolved_run_id,
                 mode="baseline",
                 status=RunStatus.PARTIAL if preserve_draft else RunStatus.FAILED,
-                answer=parsed.answer if preserve_draft else "",
+                answer=(snapshot.baseline_answer(parsed.answer if parsed else "") if snapshot
+                        else parsed.answer if preserve_draft else ""),
                 returned_model=last_returned_model if preserve_draft else None,
                 assumptions=parsed.assumptions if preserve_draft else [],
                 missing_information=parsed.missing_information if preserve_draft else [],

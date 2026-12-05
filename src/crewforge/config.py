@@ -132,6 +132,9 @@ class CrewForgeSettings(BaseSettings):
     live_search_fee_usd: float = Field(default=0.01, ge=0, allow_inf_nan=False)
     live_max_cost_per_run_usd: float = Field(default=0.15, ge=0, allow_inf_nan=False)
     live_daily_cap_usd: float = Field(default=0.60, ge=0, allow_inf_nan=False)
+    live_max_model_calls: int = Field(default=11, ge=1, le=16)
+    live_deadline_seconds: float = Field(default=160, gt=2, le=300)
+    live_freshness_days: int = Field(default=7, ge=0, le=365)
     enable_draft_verify: bool = False
     draft_verify_mode: Literal["advisory", "strict"] = "advisory"
     draft_verify_strategy: Literal[

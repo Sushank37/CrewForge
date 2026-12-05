@@ -51,6 +51,9 @@ def _is_reasoning_model(model: str) -> bool:
     return norm.startswith(_REASONING_MODEL_PREFIXES)
 
 
+DISCOVERY_MAX_OUTPUT_TOKENS = 256
+
+
 class OpenAIProvider(ModelProvider):
     """Asynchronous OpenAI adapter backed by Responses API (or Chat Completions for compat)."""
 
@@ -494,7 +497,8 @@ class OpenAIProvider(ModelProvider):
             raise ValueError("Invalid search query or context size.")
         limit = budget.live_search_limit(max_tool_calls)
         kwargs = self._build_common_kwargs(
-            prompt=query, system_prompt=None, max_output_tokens=512, temperature=None
+            prompt=query, system_prompt=None,
+            max_output_tokens=DISCOVERY_MAX_OUTPUT_TOKENS, temperature=None,
         )
         reservation = await budget.reserve_call(
             run_id=run_id,
@@ -502,7 +506,7 @@ class OpenAIProvider(ModelProvider):
             model=self.model_name,
             is_paid_provider=True,
             prompt_text=query,
-            max_output_tokens=512,
+            max_output_tokens=DISCOVERY_MAX_OUTPUT_TOKENS,
             search_actions=limit,
             run_deadline_monotonic=run_deadline_monotonic,
         )

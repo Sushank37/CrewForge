@@ -23,6 +23,7 @@ from uuid import uuid4
 from pydantic import BaseModel, Field
 
 from crewforge.config import CrewForgeSettings, ModelPricing, sanitize_error_message
+from crewforge.research.routing import live_call_limit
 from crewforge.schemas import UsageMetrics
 from crewforge.storage.database import BudgetConstraintError, Database
 
@@ -237,7 +238,7 @@ class UnifiedBudgetAuthority:
                          THEN COALESCE(actual_cost_usd,reserved_cost_usd) ELSE 0 END AS cost
                 FROM canonical_budget_ledger
                 WHERE allocation_category IN
-                    ('live_search_0','live_search_1','live_search_2','live_fetch')
+                    ('live_search_0','live_search_1','live_search_2','live_fetch','live_plan')
                       AND status != 'released'
             )
             SELECT COALESCE(SUM(CASE WHEN run_id=? THEN cost END),0),
@@ -293,7 +294,9 @@ class UnifiedBudgetAuthority:
                 if deadline is not None and time.monotonic() >= deadline:
                     raise ReservationTimeoutError("Canonical reservation expired after BEGIN.")
                 phase = time.monotonic()
-                if allocation_category in ("live_search_1", "live_search_2", "live_fetch"):
+                if allocation_category in (
+                    "live_search_1", "live_search_2", "live_fetch", "live_plan",
+                ):
                     now = datetime.now(UTC).isoformat()
                     self._check_live_limits(
                         conn, allocation_category, run_id, estimated_cost_usd, now,
@@ -773,10 +776,11 @@ class BudgetManager:
         phase = "canonical"
         try:
             async with asyncio.timeout(max(0.0, deadline - time.monotonic())):
-                if is_paid_provider:
+                if is_paid_provider or allocation_category == "live_plan":
                     await self._authority.reserve(
                         reservation_id=reservation.reservation_id,
-                        run_id=run_id, provider=provider, model=model, is_paid_provider=True,
+                        run_id=run_id, provider=provider, model=model,
+                        is_paid_provider=is_paid_provider,
                         estimated_cost_usd=reserved_cost, call_units=call_units,
                         allocation_category=allocation_category, deadline=deadline, timing=timing,
                     )
@@ -785,13 +789,15 @@ class BudgetManager:
                     reservation_id=reservation.reservation_id,
                     run_id=run_id, provider=provider, model=model,
                     estimated_cost_usd=reserved_cost,
-                    max_model_calls_per_run=self._settings.max_model_calls_per_run,
+                    max_model_calls_per_run=min(
+                        self._settings.max_model_calls_per_run, live_call_limit.get() or 200,
+                    ),
                     max_cost_per_run_usd=self._settings.max_cost_per_run_usd,
                     max_cumulative_cost_usd=self._settings.max_cumulative_cost_usd,
                     call_units=call_units, deadline=deadline, timing=timing,
                 )
         except BudgetConstraintError as exc:
-            if phase == "trace" and is_paid_provider:
+            if phase == "trace" and (is_paid_provider or allocation_category == "live_plan"):
                 # This is a confirmed rejection. An ambiguous timeout is never released.
                 try:
                     async with asyncio.timeout(max(0.0, deadline - time.monotonic())):
@@ -885,7 +891,7 @@ class BudgetManager:
             outcome=outcome,
             notes=notes,
         )
-        if reservation.is_paid_provider:
+        if reservation.is_paid_provider or reservation.allocation_category == "live_plan":
             await self._authority.reconcile(
                 reservation_id=reservation.reservation_id,
                 status=status,
@@ -962,7 +968,7 @@ class BudgetManager:
             outcome=outcome,
             notes=safe_reason,
         )
-        if reservation.is_paid_provider:
+        if reservation.is_paid_provider or reservation.allocation_category == "live_plan":
             await self._authority.reconcile(
                 reservation_id=reservation.reservation_id,
                 status=status,

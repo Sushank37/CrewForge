@@ -8,7 +8,7 @@ import re
 import time
 from collections import Counter
 from dataclasses import dataclass
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 from pydantic import BaseModel, Field, ValidationError, model_validator
 
@@ -74,6 +74,9 @@ from crewforge.tools.arithmetic import (
     extract_numbers_from_text,
     is_illustrative,
 )
+
+if TYPE_CHECKING:
+    from crewforge.research.evidence import Snapshot
 
 DRAFTER = "Draft author"
 VERIFIER = "Independent draft verifier"
@@ -192,6 +195,21 @@ class DraftReview(BaseModel):
         return checks, conflicts
 
 
+class SourceDisagreement(BaseModel):
+    first: PassageCitation
+    second: PassageCitation
+
+
+class IndependentPart(BaseModel):
+    index: int
+    question: str = Field(min_length=1, max_length=720)
+
+
+class ResearchReview(DraftReview):
+    independent_parts: list[IndependentPart] = Field(default_factory=list, max_length=10)
+    disagreements: list[SourceDisagreement] = Field(default_factory=list, max_length=6)
+
+
 class DraftPatch(DraftAtom):
     replaces: str | None = None
 
@@ -274,10 +292,12 @@ class DraftVerifyPipeline:
         mode: Literal["advisory", "strict"] = "advisory",
         max_calls: int = 8,
         deadline_seconds: float = 100.0,
+        research: Snapshot | None = None,
         strategy: Literal["affirmative_draft", "single_draft", "claims_first"] = "claims_first",
         baseline_output_tokens: int | None = None,
         baseline_timeout: float | None = None,
     ):
+        self.research = research
         self.executor = executor
         self.db = database
         self.ledger = ledger
@@ -296,11 +316,18 @@ class DraftVerifyPipeline:
         passages = [
             (entry, line.strip())
             for entry in evidence
-            for line in re.split(r"(?<=[.!?])\s+|\n+", entry.excerpt)
+            for line in ([entry.excerpt.split("\n", 1)[-1]]
+                         if self.research and entry.source_location in self.research.ids else
+                         re.split(r"(?<=[.!?])\s+|\n+", entry.excerpt))
             if line.strip()
         ]
         records = [{"passage": i, "document": entry.source_ref, "text": line}
                    for i, (entry, line) in enumerate(passages, 1)]
+
+        if self.research:
+            for record, (entry, _) in zip(records, passages, strict=True):
+                if entry.source_location in self.research.ids:
+                    record["source_header"] = entry.excerpt.split("\n", 1)[0]
 
         async def event(stage, actor, message, **payload):
             await self.db.append_event(ExecutionEvent(
@@ -309,6 +336,8 @@ class DraftVerifyPipeline:
 
         work_deadline = min(deadline, time.monotonic() + self.deadline_seconds) - _RELEASE_TIME
         interruptions: list[str] = []
+        disagreements = []
+        local_support = set()
 
         async def remaining_calls():
             budget = await self.db.get_budget_summary(run_id)
@@ -321,6 +350,8 @@ class DraftVerifyPipeline:
 
         async def generate(operation, actor, schema, instruction, context, *, attempts, until,
                            output_tokens=None, request_timeout=None):
+            if self.research:
+                instruction += "\n" + self.research.instructions()
             try:
                 return await self.executor.execute_structured(
                     run_id=run_id, actor=actor, operation=operation,
@@ -338,6 +369,8 @@ class DraftVerifyPipeline:
                 return None
 
         context = {"request": prompt, "records": records}
+        if self.research:
+            context["research_context"] = self.research.context()
         mandatory = _HOW_TO_ITEMS if not self.affirmative and _HOW_TO.search(prompt) else ()
         record_context = "\n".join(item.excerpt for item in evidence)
         spans = []
@@ -349,7 +382,8 @@ class DraftVerifyPipeline:
             draft_source = "single_agent_equivalent"
             response = await generate(
                 "draft_answer", DRAFTER, BaselineModelOutput, BASELINE_SYSTEM_PROMPT,
-                baseline_first_prompt(prompt, evidence), attempts=1, until=work_deadline,
+                baseline_first_prompt(prompt, evidence, research=self.research),
+                attempts=1, until=work_deadline,
                 output_tokens=self.baseline_output_tokens, request_timeout=self.baseline_timeout,
             )
             raw_draft = response.parsed.answer if response else None
@@ -546,7 +580,7 @@ class DraftVerifyPipeline:
                     for i, a in indexed.items() if i in selected
                 ]
                 response = await generate(
-                    operation, VERIFIER, DraftReview,
+                    operation, VERIFIER, ResearchReview if self.research else DraftReview,
                     "Judge each claim exactly as written, independently of other claims. "
                     "Do not supply missing definitions, symbols, context, or steps. If a term "
                     "or symbol has no identifiable referent within the claim, mark it unsupported. "
@@ -599,6 +633,21 @@ class DraftVerifyPipeline:
                             raw_output=response.raw_text,
                             verdicts=[{"index": v.index, "verdict": v.verdict, "reason": v.reason}
                                       for v in response.parsed.checks])
+                if self.research:
+                    for part in response.parsed.independent_parts:
+                        if (part.index in selected and part.index in indexed
+                            and part.question in self.research.local_questions()):
+                            local_support.add(indexed[part.index].claim.claim_id)
+                    for conflict in response.parsed.disagreements:
+                        sides = []
+                        for side in (conflict.first, conflict.second):
+                            if 1 <= side.passage_number <= len(passages):
+                                entry, line = passages[side.passage_number - 1]
+                                if (entry.source_location in self.research.ids
+                                        and side.quote in line):
+                                    sides.append((entry.source_location, side.quote))
+                        if len(sides) == 2 and sides[0][0] != sides[1][0]:
+                            disagreements.append(sides)
                 if self.affirmative:
                     joint_proofs.extend(response.parsed.joint_coverage)
                 return response.parsed.reconcile(set(selected))
@@ -616,6 +665,13 @@ class DraftVerifyPipeline:
                     verdict = checks.get(index)
                     reviewer_counts[verdict.verdict if verdict else "missing"] += 1
                     atom.review_state = verdict.verdict if verdict else None
+                    if (self.research and atom.claim.statement.startswith("[method]")
+                        and atom.claim.claim_id not in local_support):
+                        atom.review_state = "unsupported"
+                        atom.failure = "Reviewer did not bind this method to a non-live question."
+                        await self._verdict(atom, reviewer_id, ReviewDecision.NEEDS_REVISION,
+                                            atom.failure)
+                        continue
                     if atom.checker_fault and atom.outcome == "disproved":
                         await event(
                             "draft_checker_fault_reviewed", VERIFIER,
@@ -892,6 +948,17 @@ class DraftVerifyPipeline:
                 " ".join(text) for idx, text in selected_parts.items() if idx >= len(spans)
             ]
             answer = edit_draft(raw_draft, spans, replacements, extensions)
+            if self.research:
+                # Live mode releases only approved gate selections, including verified repairs.
+                # This also excludes any text outside the extractor's bounded span set.
+                answer = self.research.report("\n\n".join(
+                    a.claim.statement for a in approved
+                    if a.claim.claim_id in outcome.referenced_claim_ids
+                    and a.review_state == "supported"
+                    and not self.research.check(a.claim.statement,
+                                                local_method=a.claim.claim_id in local_support)
+                ), disagreements)
+                notes = []
             visible_verified = {
                 ref for atom in approved if atom.claim.claim_id in outcome.referenced_claim_ids
                 for ref, quote in atom.coverage_quotes if quote in answer
@@ -993,6 +1060,10 @@ class DraftVerifyPipeline:
             ],
             release_mode=outcome.gate_record.release_mode,
         )
+        if self.research and not raw_draft:
+            notice = ("Drafting could not finish within the available provider, call, "
+                      "cost or time allowance.")
+            outcome.conversational_answer = outcome.rendered_answer = self.research.report(notice)
         await self.gate.persist_decision(outcome.gate_record)
         return outcome
 
@@ -1029,6 +1100,14 @@ class DraftVerifyPipeline:
         ):
             atom = atom.model_copy(update={"claim_class": "computed"})
 
+        if self.research:
+            pairs = self.research.bind(text, passages)
+            if pairs:
+                atom = atom.model_copy(update={
+                    "claim_class": "record_grounded",
+                    "passage_citations": [PassageCitation(passage_number=i, quote=q)
+                                          for i, q in pairs],
+                })
         cited = [passages[i - 1] for i in atom.passages if 1 <= i <= len(passages)]
         exact_pairs = []
         invalid_pair = False
@@ -1062,7 +1141,10 @@ class DraftVerifyPipeline:
         date_error = (
             disproved_date_order(text, prompt, list(records)) if self.single_draft else None
         )
-        if principal_error or attribute_error:
+        research_error = self.research.check(text, local_method=True) if self.research else None
+        if research_error:
+            diagnostic, outcome = research_error, "disproved"
+        elif principal_error or attribute_error:
             diagnostic, outcome = principal_error or attribute_error, "disproved"
         elif invalid_doc:
             diagnostic, outcome = "A cited document does not exist in the input.", "disproved"

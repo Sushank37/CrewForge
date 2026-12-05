@@ -19,6 +19,7 @@ from crewforge.core.budget import BudgetManager, UnifiedBudgetAuthority
 from crewforge.core.executor import ModelExecutor
 from crewforge.core.orchestrator import NetworkRunner
 from crewforge.providers.base import ModelProvider
+from crewforge.research.workflow import ResearchWindow
 from crewforge.storage.database import Database
 
 logger = logging.getLogger("crewforge.mcp")
@@ -84,6 +85,7 @@ def create_mcp_server(
     resolved_db = database or Database(resolved_settings.effective_db_path)
     owns_provider = provider is None and provider_factory is None
     resolved_provider: ModelProvider | None = provider
+    research_window = ResearchWindow()
     shared_budget: BudgetManager | None = None
     shared_executor: ModelExecutor | None = None
     initialized = False
@@ -173,6 +175,7 @@ def create_mcp_server(
             budget_manager=budget_manager,
             settings=active_settings,
             executor=executor,
+            research_window=research_window,
         )
         logger.info(
             "Executing solve tool (provider=%s, model=%s)",
@@ -192,6 +195,7 @@ def create_mcp_server(
             budget_manager=budget_manager,
             settings=active_settings,
             executor=executor,
+            research_window=research_window,
         )
         logger.info(
             "Executing baseline tool (provider=%s, model=%s)",

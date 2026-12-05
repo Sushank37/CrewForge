@@ -117,7 +117,8 @@ class ModelExecutor:
                 system_prompt=system_prompt,
                 response_model=response_model,
                 max_output_tokens=bounded_out,
-                allocation_category=self._settings.budget_allocation_category.value,
+                allocation_category=("live_plan" if operation == "live_plan" else
+                                     self._settings.budget_allocation_category.value),
                 run_deadline_monotonic=run_deadline_monotonic,
             )
             await self._db.append_event(

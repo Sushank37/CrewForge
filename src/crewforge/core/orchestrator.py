@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import time
 from datetime import UTC, datetime
-from typing import Protocol
+from typing import TYPE_CHECKING, Protocol
 from uuid import uuid4
 
 from crewforge.config import CrewForgeSettings, sanitize_error_message
@@ -31,6 +31,7 @@ from crewforge.core.synthesis import LeadSynthesizer
 from crewforge.core.worker import SpecialistWorker, records_style_request
 from crewforge.prompts.worker import build_worker_system_prompt
 from crewforge.providers.base import ModelProvider, ProviderError
+from crewforge.research.routing import bounded_live_run, needs_research
 from crewforge.schemas import (
     AgentSpec,
     Claim,
@@ -50,6 +51,9 @@ from crewforge.schemas import (
 )
 from crewforge.storage.database import Database
 from crewforge.tools.arithmetic import build_provenance_catalog
+
+if TYPE_CHECKING:
+    from crewforge.research.workflow import ResearchWindow
 
 
 class ReviewHook(Protocol):
@@ -74,9 +78,11 @@ class NetworkRunner:
         database: Database,
         budget_manager: BudgetManager,
         settings: CrewForgeSettings,
+        research_window: ResearchWindow | None = None,
         executor: ModelExecutor | None = None,
         review_hook: ReviewHook | None = None,
     ) -> None:
+        self._research_window = research_window
         self._provider = provider
         self._db = database
         self._budget = budget_manager
@@ -474,6 +480,7 @@ class NetworkRunner:
             },
         ))
 
+    @bounded_live_run
     async def run(
         self,
         prompt: str,
@@ -490,6 +497,13 @@ class NetworkRunner:
         created_at = datetime.now(UTC)
         start_perf = time.perf_counter()
         run_deadline_monotonic = time.monotonic() + self._settings.run_deadline_seconds
+
+        live = self._settings.enable_live_tools and needs_research(cleaned_prompt)
+        snapshot = None
+        if live:
+            run_deadline_monotonic = time.monotonic() + min(
+                self._settings.live_deadline_seconds, self._settings.run_deadline_seconds,
+            )
 
         run_config = self._settings.to_run_config().model_copy(
             update={
@@ -536,18 +550,31 @@ class NetworkRunner:
                     database=self._db, run_id=resolved_run_id, actor="lead"
                 )
 
-            if self._settings.enable_draft_verify:
-                if self._settings.max_model_calls_per_run > 16:
+            if live:
+                from crewforge.research.workflow import ResearchWindow
+
+                snapshot = await (self._research_window or ResearchWindow()).prepare(
+                    prompt=cleaned_prompt, evidence=ingested_docs, run_id=resolved_run_id,
+                    executor=self._executor, budget=self._budget, db=self._db,
+                    settings=self._settings, deadline=run_deadline_monotonic,
+                )
+                ingested_docs.extend(await snapshot.ingest(self._db, resolved_run_id))
+
+            if self._settings.enable_draft_verify or live:
+                if not live and self._settings.max_model_calls_per_run > 16:
                     raise ValueError("Draft verification requires a model-call cap of 16 or fewer.")
                 gate = await DraftVerifyPipeline(
                     executor=self._executor, database=self._db, ledger=self._ledger,
                     mode=self._settings.draft_verify_mode,
-                    strategy=self._settings.draft_verify_strategy,
+                    strategy="affirmative_draft" if live else self._settings.draft_verify_strategy,
+                    research=snapshot,
                     baseline_output_tokens=self._settings.max_output_tokens,
                     baseline_timeout=self._settings.request_timeout_seconds,
-                    max_calls=min(self._settings.draft_verify_max_calls,
+                    max_calls=min(self._settings.live_max_model_calls if live
+                                  else self._settings.draft_verify_max_calls,
                                   self._settings.max_model_calls_per_run),
-                    deadline_seconds=self._settings.draft_verify_deadline_seconds,
+                    deadline_seconds=(self._settings.live_deadline_seconds if live else
+                                      self._settings.draft_verify_deadline_seconds),
                 ).run(resolved_run_id, cleaned_prompt, ingested_docs, run_deadline_monotonic)
                 assert gate.gate_record is not None
                 trace = await self._db.get_run_trace(resolved_run_id)
