@@ -8,7 +8,8 @@ import json
 import re
 import time
 from collections import OrderedDict
-from datetime import UTC, datetime
+from dataclasses import replace
+from datetime import UTC, date, datetime
 from decimal import Decimal
 from functools import partial
 from typing import Literal
@@ -19,11 +20,12 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from crewforge.config import sanitize_error_message
 from crewforge.conversation import conversation_context
 from crewforge.core.budget import BudgetError
+from crewforge.research.currencies import fx_intent, parse_fx
 from crewforge.research.evidence import Snapshot, fx_passages
 from crewforge.research.extract import extract
 from crewforge.research.fetch import FetchError, FetchState, SecureFetcher, select_sources
 from crewforge.research.fx import fx_rate
-from crewforge.research.routing import INVENTORY, needs_research
+from crewforge.research.routing import INVENTORY, needs_research, request_scopes
 from crewforge.schemas import ExecutionEvent
 
 
@@ -35,6 +37,7 @@ class FX(Action):
     tool: Literal["fx_rate"]
     base: str = Field(pattern="^[A-Z]{3}$")
     quote: str = Field(pattern="^[A-Z]{3}$")
+    on: date | None = None
     amount: Decimal | None = Field(default=None, max_digits=32, decimal_places=12)
 
 
@@ -89,6 +92,8 @@ class ResearchWindow:
                     settings.provider.value,
                     settings.model,
                     settings.live_freshness_days,
+                    settings.enable_live_fx,
+                    settings.enable_web_research,
                 ],
                 ensure_ascii=False,
             )
@@ -201,30 +206,44 @@ class ResearchWindow:
                 "no provider is configured to verify fares or availability",
                 start,
             )
-        try:
-            result = await executor.execute_structured(
-                run_id=run_id,
-                actor="lead",
-                operation="live_plan",
-                response_model=ResearchPlan,
-                prompt=prompt,
-                system_prompt="Propose minimal public research. Use FX for currency conversion. "
-                "Use web_search only for public facts. Never include personal information, "
-                "private record contents or identifiers in queries. No fare or inventory provider "
-                "is available. For an inventory-only request return no actions. For a mixed "
-                "request "
-                "research the independent public fact. Use absolute dates where relevant. UTC: "
-                + snap.at.isoformat(),
-                max_output_tokens=512,
-                max_attempts=1,
-                expand_truncated_output=False,
-                run_deadline_monotonic=until,
-            )
-            plan = ResearchPlan.model_validate(result.parsed.model_dump())
-        except Exception as exc:
-            await issue("planner", "Research planner", reason(exc), start)
-            return
-        await event("planner", "validated", started=start, actions=[a.tool for a in plan.actions])
+        local, external = request_scopes(prompt)
+        direct = parse_fx(external) if settings.enable_live_fx else None
+        if direct:
+            plan = ResearchPlan(actions=[FX(tool="fx_rate", **direct)])
+        else:
+            try:
+                result = await executor.execute_structured(
+                    run_id=run_id,
+                    actor="lead",
+                    operation="live_plan",
+                    response_model=ResearchPlan,
+                    prompt=external,
+                    system_prompt="Plan minimal public research. Use FX for currency conversion. "
+                    "Use web_search only for public facts. Never include personal "
+                    "information, "
+                    "private record contents or identifiers in queries. No inventory provider "
+                    "is available. For an inventory-only request return no actions. For a mixed "
+                    "request "
+                    "research the independent public fact. Use absolute dates where relevant. UTC: "
+                    + snap.at.isoformat(),
+                    max_output_tokens=512,
+                    max_attempts=1,
+                    expand_truncated_output=False,
+                    run_deadline_monotonic=until,
+                )
+                plan = ResearchPlan.model_validate(result.parsed.model_dump())
+            except Exception as exc:
+                await issue("planner", "Research planner", reason(exc), start)
+                return
+        await event(
+            "planner",
+            "validated",
+            started=start,
+            actions=[a.tool for a in plan.actions],
+            mode="deterministic" if direct else "model",
+        )
+        if local and fx_intent(external) and all(isinstance(a, FX) for a in plan.actions):
+            snap.records_request = local
         if not plan.actions and not inventory:
             await issue("planner", "Research planner", "no usable lookup was proposed", start)
         if inventory:
@@ -240,6 +259,9 @@ class ResearchWindow:
         for a in sorted(plan.actions, key=lambda action: isinstance(action, Search)):
             start = time.monotonic()
             if isinstance(a, FX):
+                if not settings.enable_live_fx:
+                    await issue(a.tool, "Currency reference service", "typed FX is disabled", start)
+                    continue
                 domain = "api.frankfurter.dev"
                 await event(
                     a.tool,
@@ -248,12 +270,21 @@ class ResearchWindow:
                     domain=domain,
                 )
                 try:
+                    if a.on and a.on > snap.at.date():
+                        raise FetchError("A future reference rate cannot be verified")
                     fact = await fx_rate(
                         fetcher,
                         run_id,
+                        on=a.on,
                         base=a.base,
                         quote=a.quote,
                         amount=a.amount if a.amount is not None else Decimal(1),
+                    )
+                    snap.fx = fact
+                    snap.assumed_usd = (
+                        "$" in external
+                        and not re.search(r"\bUSD\b|US\$", external, re.I)
+                        and a.base == "USD"
                     )
                     snap.passages.extend(fx_passages(fact))
                     await event(
@@ -265,6 +296,11 @@ class ResearchWindow:
                 continue
             page_allowance = (6 - pages + remaining_queries - 1) // remaining_queries
             remaining_queries -= 1
+            if not settings.enable_web_research or (local and fx_intent(external)):
+                await issue(
+                    a.tool, "Discovery", "web discovery outside the enabled request scope", start
+                )
+                continue
             if not safe_query(a.query) or (inventory and INVENTORY.search(a.query)):
                 await issue(
                     a.tool, "Discovery", "query excluded by privacy or inventory policy", start
@@ -283,9 +319,11 @@ class ResearchWindow:
                     run_deadline_monotonic=until,
                 )
                 rejected = []
-                urls = await self.selector(result, limit=page_allowance, rejected=rejected)
+                urls = await self.selector(
+                    result, limit=page_allowance, rejected=rejected, query=a.query
+                )
                 for host, message in dict.fromkeys(rejected):
-                    await issue("select", host, message, start)
+                    await event("select", "excluded", domain=host, reason=message)
                 await event(
                     a.tool,
                     "ok",
@@ -300,8 +338,15 @@ class ResearchWindow:
                 continue
             if not urls:
                 await issue(a.tool, f"Discovery for “{a.query}”", "no usable sources", start)
+            had_failure = False
             for item in urls:
                 if item.url in seen or pages >= 6:
+                    await event(
+                        "fetch",
+                        "excluded",
+                        domain=urlsplit(item.url).hostname,
+                        reason="duplicate URL or run page limit",
+                    )
                     continue
                 pages += 1
                 seen.add(item.url)
@@ -314,6 +359,7 @@ class ResearchWindow:
                         page,
                         first=1 + sum(p.id.startswith("web_") for p in snap.passages),
                         freshness_days=settings.live_freshness_days,
+                        query=a.query,
                     )
                     for x in excluded:
                         await event(
@@ -330,9 +376,17 @@ class ResearchWindow:
                         )
                     if not pieces:
                         raise FetchError("No usable passages")
-                    snap.passages.extend(pieces)
+                    attribution = (
+                        "Official domain"
+                        if host.endswith((".gov", ".gov.uk", ".int"))
+                        else "Secondary source"
+                        if had_failure
+                        else "Web source"
+                    )
+                    snap.passages.extend(replace(p, attribution=attribution) for p in pieces)
                     await event(
                         "fetch", "ok", domain=host, started=start, content_hash=page.content_hash
                     )
                 except Exception as exc:
+                    had_failure = True
                     await issue("fetch", host, reason(exc), start)

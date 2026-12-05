@@ -26,7 +26,7 @@ from crewforge.providers.base import (
 )
 from crewforge.providers.ollama_provider import OllamaProvider
 from crewforge.providers.openai_provider import OpenAIProvider
-from crewforge.research.routing import bounded_live_run, needs_research
+from crewforge.research.routing import bounded_live_run, research_enabled_for
 from crewforge.schemas import (
     ArithmeticRequest,
     Evidence,
@@ -230,7 +230,7 @@ class BaselineRunner:
         deadline = time.monotonic() + self._settings.run_deadline_seconds if compact else None
         parsed: BaselineModelOutput | None = None
 
-        live = self._settings.enable_live_tools and needs_research(cleaned_prompt)
+        live = research_enabled_for(self._settings, cleaned_prompt)
         snapshot = None
         if live:
             deadline = time.monotonic() + min(
@@ -286,7 +286,11 @@ class BaselineRunner:
                     executor=self._executor, budget=self._budget, db=self._db,
                     settings=self._settings, deadline=deadline,
                 )
-                ingested_evidence.extend(await snapshot.ingest(self._db, resolved_run_id))
+                retrieved = await snapshot.ingest(self._db, resolved_run_id)
+                if not snapshot.records_request:
+                    ingested_evidence.extend(retrieved)
+            local_only = snapshot and snapshot.records_request
+            draft_request = snapshot.records_request if local_only else cleaned_prompt
 
             if (
                 not live and (self._settings.enable_v6_competitive_reasoning
@@ -340,10 +344,10 @@ class BaselineRunner:
                 verified_evidence=ingested_evidence,
             )
             baseline_user_prompt = baseline_first_prompt(
-                cleaned_prompt, ingested_evidence, research=snapshot,
+                draft_request, ingested_evidence, research=None if local_only else snapshot,
             )
             instruction = BASELINE_SYSTEM_PROMPT
-            if snapshot:
+            if snapshot and not snapshot.records_request:
                 instruction += "\n" + snapshot.instructions()
 
             v6_unfinished = None
@@ -418,7 +422,7 @@ class BaselineRunner:
 
                 if parsed.needs_tool_followup:
                     followup_prompt = (
-                        f"Original user request:\n{cleaned_prompt}\n\n"
+                        f"Original user request:\n{draft_request}\n\n"
                         f"Your draft answer:\n{parsed.answer}\n\n"
                         "Deterministic arithmetic tool results:\n"
                         f"{json.dumps(tool_summaries, ensure_ascii=False, indent=2)}\n\n"
@@ -481,7 +485,7 @@ class BaselineRunner:
                     assumptions_blob = json.dumps(parsed.assumptions, ensure_ascii=False)
                     missing_blob = json.dumps(parsed.missing_information, ensure_ascii=False)
                     critique_prompt = (
-                        f"Original user request:\n{cleaned_prompt}{doc_block}\n\n"
+                        f"Original user request:\n{draft_request}{doc_block}\n\n"
                         f"Your current draft answer:\n{parsed.answer}\n\n"
                         f"Current assumptions:\n{assumptions_blob}\n\n"
                         f"Current missing information:\n{missing_blob}\n\n"
@@ -592,7 +596,7 @@ class BaselineRunner:
                         out_token_allowance is None or usage_now.output_tokens < out_token_allowance
                     ):
                         inc_prompt = (
-                            f"Original user request:\n{cleaned_prompt}{doc_block}\n\n"
+                            f"Original user request:\n{draft_request}{doc_block}\n\n"
                             f"Your draft answer:\n{parsed.answer}\n\n"
                             "Newly computed deterministic arithmetic tool results:\n"
                             f"{json.dumps(tool_summaries, ensure_ascii=False, indent=2)}\n\n"

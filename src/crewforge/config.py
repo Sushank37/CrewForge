@@ -127,7 +127,23 @@ class CrewForgeSettings(BaseSettings):
     enable_v62_collaboration: bool = False
     enable_v7_collaboration: bool = False
     enable_compact_construction: bool = False
-    enable_live_tools: bool = False
+    enable_live_tools: bool = False  # Legacy combined opt-in.
+    enable_live_fx: bool = False
+    enable_web_research: bool = False
+
+    @model_validator(mode="before")
+    @classmethod
+    def migrate_live_flags(cls, values):
+        if isinstance(values, dict) and "enable_live_tools" in values:
+            values = dict(values)
+            for flag in ("enable_live_fx", "enable_web_research"):
+                values.setdefault(flag, values["enable_live_tools"])
+        return values
+
+    @property
+    def research_enabled(self) -> bool:
+        return self.enable_live_fx or self.enable_web_research
+
     live_search_max_tool_calls: int = Field(default=1, ge=1, le=2)
     live_search_fee_usd: float = Field(default=0.01, ge=0, allow_inf_nan=False)
     live_max_cost_per_run_usd: float = Field(default=0.15, ge=0, allow_inf_nan=False)

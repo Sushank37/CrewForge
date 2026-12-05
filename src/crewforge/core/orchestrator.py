@@ -31,7 +31,7 @@ from crewforge.core.synthesis import LeadSynthesizer
 from crewforge.core.worker import SpecialistWorker, records_style_request
 from crewforge.prompts.worker import build_worker_system_prompt
 from crewforge.providers.base import ModelProvider, ProviderError
-from crewforge.research.routing import bounded_live_run, needs_research
+from crewforge.research.routing import bounded_live_run, research_enabled_for
 from crewforge.schemas import (
     AgentSpec,
     Claim,
@@ -498,7 +498,7 @@ class NetworkRunner:
         start_perf = time.perf_counter()
         run_deadline_monotonic = time.monotonic() + self._settings.run_deadline_seconds
 
-        live = self._settings.enable_live_tools and needs_research(cleaned_prompt)
+        live = research_enabled_for(self._settings, cleaned_prompt)
         snapshot = None
         if live:
             run_deadline_monotonic = time.monotonic() + min(
@@ -558,16 +558,19 @@ class NetworkRunner:
                     executor=self._executor, budget=self._budget, db=self._db,
                     settings=self._settings, deadline=run_deadline_monotonic,
                 )
-                ingested_docs.extend(await snapshot.ingest(self._db, resolved_run_id))
+                retrieved = await snapshot.ingest(self._db, resolved_run_id)
+                if not snapshot.records_request:
+                    ingested_docs.extend(retrieved)
 
             if self._settings.enable_draft_verify or live:
                 if not live and self._settings.max_model_calls_per_run > 16:
                     raise ValueError("Draft verification requires a model-call cap of 16 or fewer.")
+                draft_request = (snapshot.records_request if snapshot else "") or cleaned_prompt
                 gate = await DraftVerifyPipeline(
                     executor=self._executor, database=self._db, ledger=self._ledger,
                     mode=self._settings.draft_verify_mode,
                     strategy="affirmative_draft" if live else self._settings.draft_verify_strategy,
-                    research=snapshot,
+                    research=None if snapshot and snapshot.records_request else snapshot,
                     baseline_output_tokens=self._settings.max_output_tokens,
                     baseline_timeout=self._settings.request_timeout_seconds,
                     max_calls=min(self._settings.live_max_model_calls if live
@@ -575,7 +578,10 @@ class NetworkRunner:
                                   self._settings.max_model_calls_per_run),
                     deadline_seconds=(self._settings.live_deadline_seconds if live else
                                       self._settings.draft_verify_deadline_seconds),
-                ).run(resolved_run_id, cleaned_prompt, ingested_docs, run_deadline_monotonic)
+                ).run(resolved_run_id, draft_request, ingested_docs, run_deadline_monotonic)
+                if snapshot and snapshot.records_request:
+                    gate.rendered_answer = snapshot.report(gate.rendered_answer)
+                    gate.conversational_answer = snapshot.report(gate.conversational_answer or "")
                 assert gate.gate_record is not None
                 trace = await self._db.get_run_trace(resolved_run_id)
                 assert trace is not None

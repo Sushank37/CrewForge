@@ -14,6 +14,7 @@ from html.parser import HTMLParser
 from urllib.parse import urlsplit
 
 from crewforge.research.fetch import FetchError, Page
+from crewforge.research.relevance import relevance
 
 logger = logging.getLogger(__name__)
 _LIMIT = 1000
@@ -100,6 +101,7 @@ class Passage:
     retrieved_at: datetime
     stale: bool | None
     content_hash: str
+    attribution: str = ""
 
 
 @dataclass(frozen=True)
@@ -151,6 +153,18 @@ class HiddenStyles(HTMLParser):
                 # apparently hidden element as visible evidence.
                 parts = re.split(r"[\s>~+]+", group.strip())
                 target = parts[-1] if parts else ""
+                if re.fullmatch(r"[\w.#-]+::?(?:before|after)", target):
+                    # Generated CSS content is absent from HTML text nodes.
+                    continue
+                attr = re.fullmatch(r"(?:[\w.#-]+)?\[([\w-]+)(?:[~|^$*]?=[^\]]+)?\]", target)
+                if attr:
+                    self.tokens.add("@" + attr[1].lower())
+                    continue
+                # Hiding all elements matching the base safely over-excludes
+                # state-dependent pseudo classes (e.g. buttons when disabled).
+                state = re.fullmatch(r"([\w.#-]+):[\w-]+(?:\([\w.#-]+\))?", target)
+                if state:
+                    target = state[1]
                 simple = re.fullmatch(r"(?:[\w-]+)?(?:[.#][\w-]+)*", target)
                 if not simple or not target:
                     raise FetchError("Unsupported visibility selector")
@@ -188,7 +202,12 @@ class PageHTML(HTMLParser):
                 or bool({"hidden", "d-none", "invisible", "sr-only"}.intersection(names))
                 or bool(
                     self.selectors.intersection(
-                        {tag, "#" + (a.get("id") or ""), *("." + n for n in names)}
+                        {
+                            tag,
+                            "#" + (a.get("id") or ""),
+                            *("." + n for n in names),
+                            *("@" + key for key in a),
+                        }
                     )
                 )
             )
@@ -236,7 +255,7 @@ class PageHTML(HTMLParser):
 
 
 def extract(
-    page: Page, *, first: int = 1, freshness_days: int = 7
+    page: Page, *, first: int = 1, freshness_days: int = 7, query: str = ""
 ) -> tuple[list[Passage], list[Exclusion]]:
     if first < 1 or freshness_days < 0:
         raise ValueError("Invalid passage index or freshness limit")
@@ -285,8 +304,31 @@ def extract(
     else:
         blocks = [(s, False) for s in text.splitlines()]
     passages = []
-    for block, hidden in blocks:
-        safe = screen(block, excluded)
+    clean = [(screen(block, excluded), hidden) for block, hidden in blocks]
+    if query:
+        # Inspect the whole bounded page before the passage limit; keep source
+        # order for ties. Avoid using a scored title to promote unrelated body text.
+        # Tie date-bearing entries to identifiers named in relevant headings.
+        identifiers = set()
+        for body, hidden in clean:
+            if (
+                not hidden
+                and body
+                and relevance(query, body)
+                and re.search(r"\b(?:latest|current)\b", body, re.I)
+            ):
+                identifiers.update(re.findall(r"\b\d+\.\d+\.\d+\b", body))
+
+        def score(row):
+            body, hidden = row
+            if not body or hidden:
+                return -1
+            return relevance(query, body) + 3 * bool(
+                identifiers.intersection(re.findall(r"\b\d+\.\d+\.\d+\b", body))
+            )
+
+        clean.sort(key=score, reverse=True)
+    for safe, hidden in clean:
         if hidden or not safe:
             continue
         while safe and len(passages) < 12:

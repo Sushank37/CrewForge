@@ -236,7 +236,7 @@ async def execute(tmp_path, mode, *, budget=None, concurrent=False):
     async def dns(*_):
         return ["8.8.8.8"]
 
-    async def select(r, *, limit, rejected):
+    async def select(r, *, limit, rejected, query):
         return r.sources[:limit]
 
     provider = Provider(
@@ -287,9 +287,9 @@ async def test_fx_repair_and_pair_share_exact_evidence(tmp_path):
     runs, calls, requests, _ = await execute(tmp_path, "fx")
     (team, trace), (solo, solo_trace) = runs
     assert "999" not in team["answer"] and "21.6020 USD" in team["answer"], team
-    assert GOOD in solo["answer"] and FX_URL in team["answer"]
+    assert "20 EUR × 1.0801 = 21.6020 USD" in solo["answer"] and FX_URL in team["answer"]
     assert requests == ["api.frankfurter.dev"]
-    assert sum(n == "ResearchPlan" for n, _ in calls) == 1
+    assert sum(n == "ResearchPlan" for n, _ in calls) == 0
     assert [p for n, p in calls if n == "BaselineModelOutput"][0] == [
         p for n, p in calls if n == "BaselineModelOutput"
     ][1]

@@ -24,6 +24,29 @@ class LiveFact(BaseModel):
     retrieved_at: datetime
     content_hash: str
 
+    def render(self, *, assumed_usd: bool = False) -> str:
+        amount = Decimal(self.args["amount"])
+        base = self.args["base"]
+        lines = [
+            "**Live data**",
+            f"{self.source_name} reference rate dated {self.as_of}: "
+            f"1 {base} = {self.reference_rate:f} {self.unit}.",
+            f"{amount:,f} {base} × {self.reference_rate:f} = {self.value:,f} {self.unit}.",
+        ]
+        if assumed_usd:
+            lines.append("The dollar sign is interpreted as USD.")
+        if target := self.args.get("date"):
+            requested = date.fromisoformat(target)
+            if self.as_of < requested:
+                reason = (
+                    "The requested date falls on a weekend."
+                    if requested.weekday() >= 5
+                    else "The provider returned no newer published reference rate for that date."
+                )
+                lines.append(f"{reason} The dated lookup for {requested} returned {self.as_of}.")
+        lines.append(f"Source: {self.source_url} · Retrieved {self.retrieved_at.isoformat()} UTC.")
+        return "\n".join(lines)
+
     def statement(self) -> str:
         return (
             f"{self.args['amount']} {self.args['base']} = {self.value} {self.unit} "

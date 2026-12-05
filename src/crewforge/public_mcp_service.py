@@ -223,7 +223,7 @@ class PublicJobManager:
                 "pricing_json": merged_pricing,
             }
         )
-        self.research_window = ResearchWindow() if self.settings.enable_live_tools else None
+        self.research_window = ResearchWindow() if self.settings.research_enabled else None
         self.db_path = resolved_db
         self.budget_db_path = resolved_budget_db
         self._provider_factory = provider_factory

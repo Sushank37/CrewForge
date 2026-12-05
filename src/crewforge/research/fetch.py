@@ -20,6 +20,7 @@ from publicsuffixlist import PublicSuffixList
 from crewforge.core.budget import BudgetManager
 from crewforge.core.retrieval import _is_public_ip
 from crewforge.research.discovery import Candidate, SearchResult
+from crewforge.research.relevance import relevance
 
 AGENT = "CrewForgeResearch/1.0 (+https://github.com/Sushank37/CrewForge)"
 MAX_BYTES = 1_500_000
@@ -114,6 +115,7 @@ async def endpoint(url: httpx.URL, resolver: Resolver) -> str:
 async def select_sources(
     result: SearchResult,
     *,
+    query: str = "",
     primary_hosts: Iterable[str] = (),
     blocked_hosts: Iterable[str] = (),
     limit: int = 6,
@@ -134,17 +136,25 @@ async def select_sources(
                 rejected.append(("discovery candidate", "disallowed URL"))
             continue
         host = url.raw_host.decode()
-        official = host.endswith((".gov", ".int")) or host in primary
-        ranked.append((idx >= min(len(result.citations), 64), not official, idx, url, item))
+        official = host.endswith((".gov", ".int", ".gov.uk")) or host in primary
+        score = relevance(query, f"{host} {url.path} {item.title or ''}")
+        ranked.append((-score, idx >= min(len(result.citations), 64), not official, idx, url, item))
     selected: list[Candidate] = []
     seen = set()
+    duplicates = []
     deadline = time.monotonic() + 5
-    for _, _, _, url, item in sorted(ranked):
+    for _, _, _, _, url, item in sorted(ranked, key=lambda row: row[:4]):
         if len(selected) >= limit or time.monotonic() >= deadline:
-            break
+            if rejected is not None:
+                rejected.append((url.raw_host.decode(), "candidate limit or selection deadline"))
+            continue
         host = url.raw_host.decode()
         domain = SUFFIXES.privatesuffix(host) or host
         if domain in seen:
+            if query and str(url) not in {x.url for x in selected}:
+                duplicates.append((host, url, item))
+            elif rejected is not None:
+                rejected.append((host, "duplicate source domain"))
             continue
         try:
             async with asyncio.timeout(min(1, deadline - time.monotonic())):
@@ -154,6 +164,15 @@ async def select_sources(
                 rejected.append((host, "DNS failed or destination was blocked"))
             continue
         seen.add(domain)
+        selected.append(Candidate(url=str(url), title=item.title))
+    # Prefer independent domains. Fill unused slots with distinct same-domain
+    # pages, for instance an official index and its dated release note.
+    for host, url, item in duplicates:
+        if len(selected) >= limit or str(url) in {c.url for c in selected}:
+            if rejected is not None:
+                rejected.append((host, "duplicate or candidate limit"))
+            continue
+        # Each fetch (including redirects) resolves and checks the destination again.
         selected.append(Candidate(url=str(url), title=item.title))
     return selected
 

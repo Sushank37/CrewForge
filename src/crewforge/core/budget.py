@@ -684,7 +684,7 @@ class BudgetManager:
 
     async def admit_live_fetch(self, run_id: str) -> None:
         """Consume one free page slot. Robots, redirects and retries belong to that slot."""
-        if not self._settings.enable_live_tools:
+        if not self._settings.research_enabled:
             raise BudgetError("Live tools are disabled.")
         rid = f"fetch_{uuid4().hex}"
         try:
@@ -698,7 +698,7 @@ class BudgetManager:
         await self._authority.reconcile(reservation_id=rid, status="reconciled", actual_cost_usd=0)
 
     def live_search_limit(self, requested: int | None) -> int:
-        if not self._settings.enable_live_tools:
+        if not self._settings.enable_web_research:
             raise BudgetError("Live tools are disabled.")
         limit = self._settings.live_search_max_tool_calls if requested is None else requested
         if type(limit) is not int or not 1 <= limit <= 2:
