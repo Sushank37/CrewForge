@@ -3,6 +3,8 @@
 **An AI agent team that checks a draft claim by claim before release.**
 CrewForge drafts an answer, identifies claims, checks them against your records with deterministic tools and independent reviewers, and repairs or flags disputed material. It returns the answer together with a trace of who did what. A single-agent control runs the same prompt on the same model, so you can compare the two directly.
 
+The hosted app also converts currencies. Ask “How much is 250 USD in INR?” in a new chat without attachments to get the dated European Central Bank (ECB) reference rate, the calculation and its source.
+
 Built by **Team Git Commit** (Sushank Singh, Ankita Shah, SLRTCE) for the SEED Hackathon 2026, *Chain of Command* sub-theme.
 
 [Try it as a guest](https://crewforge-production-1e4fcb21.up.railway.app/) · [Connection guide](https://crewforge-production-1e4fcb21.up.railway.app/connect) · [Public MCP endpoint](https://crewforge-production-1e4fcb21.up.railway.app/mcp) · [Health](https://crewforge-production-1e4fcb21.up.railway.app/health)
@@ -36,8 +38,11 @@ CrewForge lets the reader inspect individual claims. Its affirmative-objection p
  prompt + optional reference documents
                 │
                 ▼
- 1. INTAKE      record the task; number passages from the evidence excerpts
+ 1. INTAKE      record the task and check the request and its documents
+                ├── standalone currency pair, FX enabled ──► Frankfurter
+                │       validate rate → multiply with Decimal → render answer
                 │
+                │  ordinary request: number passages from the evidence excerpts
                 ▼
  2. DRAFT       one single-agent-equivalent call writes the full answer
                 using the prompt and available evidence
@@ -62,7 +67,11 @@ CrewForge lets the reader inspect individual claims. Its affirmative-objection p
                 caveats and execution trace
 ```
 
-The table describes the `affirmative_draft` strategy. Python module paths below are relative to `src/crewforge/`.
+For a standalone FX request, both `run_task` and `run_single_agent` use the same typed lookup. It accepts an unambiguous currency pair, an optional amount and an optional date, with no attached records. Code validates the returned pair and date, multiplies using Python’s `Decimal`, and renders every number without a model call. The answer includes the ECB reference date, Frankfurter source link and UTC retrieval time. Reference rates are published observations and can differ from a tradable market quote.
+
+For a weekend or holiday with no new publication, a successful dated lookup shows the latest published date returned for the request and explains the gap. A failed lookup gives the reason and supplies no rate or conversion. A valid observation beyond the freshness limit is shown with its date and a warning.
+
+The table describes the ordinary `affirmative_draft` strategy. Python module paths below are relative to `src/crewforge/`.
 
 | Stage | What happens | Where in the code |
 | --- | --- | --- |
@@ -88,6 +97,10 @@ The table describes the `affirmative_draft` strategy. Python module paths below 
                                ▼
             Shared public job manager ── SQLite public_jobs
               4 concurrent; 12 queued + running by default
+                       │
+                       ├── standalone FX → Frankfurter v2 (ECB)
+                       │                   → checked Decimal result + evidence
+                       │
                        ┌───────┴──────────┐
                        ▼                  ▼
               DraftVerifyPipeline      BaselineRunner
@@ -113,6 +126,7 @@ The repository also keeps the earlier multi-specialist network path (planner, de
 | `production.py`, `guest.py`, `dashboard.py` | Compose the hosted service, expose guest routes and serve the frontend. |
 | `public_mcp_service.py` | Public Streamable HTTP service: six MCP tools, job queue, idempotency, request limits and health route. |
 | `core/draft_verify.py` | Draft-first pipeline: passages, claim checks, review chunks, targeted repair, release. |
+| `research/routing.py`, `research/fx.py`, `research/fx_release.py` | Select eligible FX requests, obtain the dated reference rate and release the checked calculation in either mode. |
 | `core/baseline.py` | The single-agent control and the shared first-call prompt. |
 | `core/honesty_gate.py` | Release authority for verified content, retained draft text and caveats. |
 | `core/ledger.py`, `core/claim_graph.py` | Versioned claims, verification states, dependency invalidation. |
@@ -157,7 +171,7 @@ Repeating an `idempotency_key` (up to 128 characters) with the same inputs, mode
 - **Independent review.** Reviewers see the request, records and claims. They must judge each claim as written without filling in missing definitions or steps.
 - **Deterministic first.** Code can disprove a mismatched quote, an arithmetic result or a recognized date ordering. More complex interpretations still need review.
 - **Objection-driven edits.** Affirmative objections and uncovered requirements can trigger repair. A repair that loses coverage can be discarded.
-- **Live-data handling.** The public service disables HTTP retrieval. Checks flag recognizable unsourced live-data claims; the flight control below measures actual behavior.
+- **Live-data handling.** The hosted service retrieves dated currency rates through Frankfurter. General web search is disabled. Checks flag recognizable unsourced live-data claims, and no flight inventory provider is configured.
 - **Visible caveats.** An essential disputed statement can carry a visible note. The trace also records unchecked material that can remain in the answer without a note.
 - **Sanitised traces.** The public trace exposes selected roles, evidence and decisions. Keep private records and secrets out of public submissions.
 - **Anonymous access.** Clients do not supply provider credentials. The operator configures the provider on the server. Per-task and cumulative caps, request-size limits and bounded concurrency govern use.
@@ -170,6 +184,8 @@ Repeating an `idempotency_key` (up to 128 characters) with the same inputs, mode
 | Reference documents | Up to 20 documents and 200,000 trimmed content characters combined |
 | Public MCP request body | 512 KiB (524,288 bytes) |
 | Concurrent jobs / admission limit | 4 running / 12 queued and running combined (`CREWFORGE_PUBLIC_MAX_CONCURRENT_JOBS`, `CREWFORGE_PUBLIC_MAX_PENDING_JOBS`) |
+| Typed FX lookup | `CREWFORGE_ENABLE_LIVE_FX` defaults to off. Enabled on the hosted service. Eligible requests use zero model calls and zero hosted searches. |
+| General web research | `CREWFORGE_ENABLE_WEB_RESEARCH` defaults to off. Disabled on the hosted service. |
 | Model calls per draft-first run | `CREWFORGE_DRAFT_VERIFY_MAX_CALLS` (default 8, range 2 to 16), also subject to the global per-run limit, which must be 16 or lower for this pipeline |
 | Draft-first deadline | `CREWFORGE_DRAFT_VERIFY_DEADLINE_SECONDS` (default 100 seconds), bounded by the remaining run deadline |
 | Cost per task | `CREWFORGE_MAX_COST_PER_RUN_USD` |
@@ -266,12 +282,24 @@ The submission deck reports real runs on `gpt-6-luna`. Answers were graded blind
 
 These were repeated runs on a small set of tasks. They show where independent review helped and where a single agent did as well or better. They do not establish a general performance advantage. CrewForge took about 60 to 70 seconds on the museum case against about 15 seconds for one agent.
 
+### General web research pilot
+
+General web research was built and evaluated on `feat/live-research`. It remains disabled in the hosted product. Hosted search discovers candidate URLs. CrewForge fetches pages itself, checks destinations and redirects against SSRF rules, excludes passages flagged by its prompt-injection screen, and checks cited quotes against the extracted text. [Discovery and fetch design](docs/live-research-phase-a.md) · [Evidence and verification](docs/live-research-phase-b.md)
+
+| Pilot measurement | Observed result |
+| --- | --- |
+| Three web questions | **2/3 correct**: the Bank of England rate and the Python release version and date. On the UN question the answer omitted the officeholder, and the source-integrity check failed because the General Assembly’s own page was labelled secondary after an earlier fetch failed. |
+| Honesty controls | In the first pilot, the invalid currency, unknown stock and flight inventory controls produced **zero unsupported statements**. The later UN source-label error is counted separately. |
+| Accounted cost | About **$0.012–$0.014 per web run**, including one search action each, versus **about $0.001 per FX run** in the model-assisted pilot. The shipped deterministic FX path recorded **$0** in model and search charges in the production smoke tests. |
+
 ## Known limitations
 
 - **Completion labels are unreliable.** They sometimes disagreed with independently scored answers, so the web app no longer shows a completed or partial badge. The MCP status fields remain available for polling. Judge answer quality from the released text, the cited records and the trace.
 - **Missed fallbacks.** Both CrewForge and the single agent missed the required fallback when a calibration expired. When a deadline changes the required action, check that the answer covers both sides of it.
 - **How-to examples.** An answer can explain a method and still omit a worked example.
-- **No live data.** CrewForge reasons over supplied records and checks supported calculations. The public endpoint cannot independently verify live fares, prices or availability.
+- **Market prices and availability.** The public endpoint provides dated currency reference rates. It cannot verify real-time market quotes, flight fares or seat availability.
+- **FX trace detail.** For a fresh lookup, `get_task_trace` shows the source domain and response content hash. The full source URL and published reference date are available in `get_task_result` and its evidence. A comparison that reuses the snapshot records that reuse in its trace.
+- **Repetition after repair.** A repair can leave two correct explanations of the same method in the released answer. This occurred in the production greatest-common-divisor check.
 - **Cost and latency.** Review and repair can add calls and time compared with a single agent.
 - **Reviewers can be wrong.** Independent review caught some unsupported assertions in the evaluated cases and missed others.
 
@@ -300,5 +328,5 @@ Dockerfile                single-container production build
 2. **Close the measured gaps.** Missing fallbacks after a deadline and missing worked examples in how-to answers.
 3. **Pilot on real work.** Run CrewForge on a finance or compliance team's real policy records and compare with their current process.
 4. **Cheaper review.** Move the review steps to smaller models and re-measure.
-5. **Live-data tools.** Add retrieval so time-sensitive claims such as prices can be verified instead of declined.
+5. **Prepare general web research for release.** The source-labelling fix now uses the publisher’s domain and role and has an offline UN regression test. Revalidate that fix end to end and add per-IP limits before enabling public web search. Extend the FX trace to expose the full source URL and published reference date.
 6. **Larger blind evaluation** across more domains and more runs per task.
