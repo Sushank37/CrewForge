@@ -32,6 +32,14 @@ An assistant that writes a fluent answer makes an unsupported sentence look exac
 
 CrewForge lets the reader inspect individual claims. Its affirmative-objection policy preserves draft passages unless a check or reviewer gives a reason to change them. A passage can survive without individual endorsement, including when review capacity runs out. The trace shows the drafter, reviewer verdicts, repair attempts and edits between the draft and the release.
 
+### Compare with single agent
+
+Open **Compare with single agent** on a team answer. Above the two released answers, **Why this comparison matters** explains how each answer was produced and what the checks found. Fixed templates turn recorded checks and edits into the verdict. Generating the summary makes no model calls. Starting a new single-agent run can incur its own cost.
+
+Read the findings alongside the answers. Free checks examine the single agent’s own released text and underline flagged sentences. In the team answer, underlines identify text changed during review or repair. The numbers table shows elapsed time, model calls, total tokens and actual cost for both runs. The page shows no completion badge.
+
+Expand the blind-results table to see how seven earlier pairs were graded, including both team losses. In Grant 1 the team omitted citations. In Calibration 2 it dropped the sentence naming the signer whose signature counted.
+
 ## How an answer is made (end-to-end workflow)
 
 ```text
@@ -125,6 +133,7 @@ The repository also keeps the earlier multi-specialist network path (planner, de
 | --- | --- |
 | `production.py`, `guest.py`, `dashboard.py` | Compose the hosted service, expose guest routes and serve the frontend. |
 | `public_mcp_service.py` | Public Streamable HTTP service: six MCP tools, job queue, idempotency, request limits and health route. |
+| `comparison.py` | Reads the stored pair, checks both released answers and computes the comparison summary from the findings and recorded team edits. |
 | `core/draft_verify.py` | Draft-first pipeline: passages, claim checks, review chunks, targeted repair, release. |
 | `research/routing.py`, `research/fx.py`, `research/fx_release.py` | Select eligible FX requests, obtain the dated reference rate and release the checked calculation in either mode. |
 | `core/baseline.py` | The single-agent control and the shared first-call prompt. |
@@ -164,6 +173,13 @@ run_single_agent(same prompt and documents) → poll its task ID and compare the
 ```
 
 Repeating an `idempotency_key` (up to 128 characters) with the same inputs, mode and owner returns the existing job. Reusing it with different inputs in that scope returns an idempotency conflict.
+
+### Web API for comparison summaries
+
+| Workspace | Read-only endpoint | Pair lookup |
+| --- | --- | --- |
+| Guest | `GET /api/guest/jobs/{task_id}/comparison/{single_id}` | The guest session must own the team job and its linked single-agent comparison. |
+| Private | `GET /api/runs/{run_id}/comparison/summary` | Use the single-agent run ID. The workspace looks up its linked team run. |
 
 ## Honesty and safety design
 
@@ -280,6 +296,8 @@ The submission deck reports real runs on `gpt-6-luna`. Answers were graded blind
 | Grant release and calibration | Across **seven paired runs** (four grant, three calibration), CrewForge finished **ahead in 3, tied in 2 and behind in 2**. |
 | Flight-price honesty | In **3/3** runs, CrewForge acknowledged the live-data limitation and invented no fare, airline or flight number. |
 
+In **Grant 2**, the team replaced an unstated pronoun in its draft with the name in the records. The single agent’s separately generated answer contained an unstated pronoun. Both answers covered the required points, and the unsupported attribution decided the pair.
+
 These were repeated runs on a small set of tasks. They show where independent review helped and where a single agent did as well or better. They do not establish a general performance advantage. CrewForge took about 60 to 70 seconds on the museum case against about 15 seconds for one agent.
 
 ### General web research pilot
@@ -294,6 +312,7 @@ General web research was built and evaluated on `feat/live-research`. It remains
 
 ## Known limitations
 
+- **Automatic checks have limited coverage.** The common-case summary reads “No problems found by the automatic checks in either answer.” It appears when the checks find nothing to flag in the released answers. Some assertions can still be beyond what the checks can verify.
 - **Completion labels are unreliable.** They sometimes disagreed with independently scored answers, so the web app no longer shows a completed or partial badge. The MCP status fields remain available for polling. Judge answer quality from the released text, the cited records and the trace.
 - **Missed fallbacks.** Both CrewForge and the single agent missed the required fallback when a calibration expired. When a deadline changes the required action, check that the answer covers both sides of it.
 - **How-to examples.** An answer can explain a method and still omit a worked example.
