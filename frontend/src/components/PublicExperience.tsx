@@ -1,3 +1,4 @@
+import {ComparisonSummary, PlainAnswer, useSummary} from "./ComparisonSummary";
 import type { MouseEvent } from "react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { GuestRequestError, guestPost, guestRequest, isActive, officeTrace } from "../guest";
@@ -104,8 +105,8 @@ function useJob(taskId: string | null) {
   };
 }
 
-function Result({ job, mode, showAnswer = true }: {
-  job: GuestJob; mode: RunModeType; showAnswer?: boolean;
+function Result({ job, mode, showAnswer = true, comparisonAnswer }: {
+  job: GuestJob; mode: RunModeType; showAnswer?: boolean; comparisonAnswer?: {text:string; marks?:string[]};
 }) {
   const { status, trace, result } = job;
   const verification = result?.verification;
@@ -118,7 +119,8 @@ function Result({ job, mode, showAnswer = true }: {
           ? ` · ${status.current_stage.replaceAll("_", " ")}` : ""}
       </p>}
       {status.error && <p role="alert">{status.error}</p>}
-      {showAnswer && result?.answer && <MarkdownRenderer content={
+      {comparisonAnswer && <PlainAnswer {...comparisonAnswer} />}
+      {showAnswer && !comparisonAnswer && result?.answer && <MarkdownRenderer content={
         result.conversational_answer ?? historicalAnswer(result.answer)
       } />}
       {verification && (
@@ -174,10 +176,10 @@ function elapsed(job: GuestJob | null) {
   return Number.isFinite(seconds) && seconds >= 0 ? `${seconds.toFixed(2)} s` : "—";
 }
 
-function metrics(job: GuestJob | null) {
+function metrics(job: GuestJob | null, runMs?: number | null) {
   const usage = job?.result?.usage;
   return [
-    elapsed(job),
+    runMs == null ? elapsed(job) : `${(runMs / 1000).toFixed(2)} s`,
     usage?.model_calls?.toLocaleString() ?? "—",
     usage?.usage_reported ? usage.total_tokens.toLocaleString() : "—",
     usage?.usage_reported && usage.actual_cost_usd != null ? `$${usage.actual_cost_usd.toFixed(7)}` : "—",
@@ -223,25 +225,29 @@ function GuestComparison({ teamId, singleId, onBack, onStop }: {
 }) {
   const team = useJob(teamId);
   const single = useJob(singleId);
-  const left = metrics(team.job);
-  const right = metrics(single.job);
+  const pending = !single.job || isActive(single.job);
+  const failed = !!single.error || !!single.job && !pending && !single.job.result?.answer;
+  const summary = useSummary(teamId,singleId,!!team.job?.result && !pending && !failed,true);
+  const left = metrics(team.job, summary?.team?.ms);
+  const right = metrics(single.job, summary?.single?.ms);
   return <section className="public-card guest-comparison">
     <button className="public-secondary" onClick={onBack}>Back to chat</button>
     <h1>Compare answers</h1>
     <p>Both runs use the same message, earlier context, and documents.</p>
     {(team.error || single.error) && <p role="alert">{team.error || single.error}</p>}
-    {(!single.job || isActive(single.job)) && <p role="status">The single agent is working…
+    {pending && !failed && <p role="status">The single agent is working…
       <button type="button" className="public-secondary" onClick={() => onStop(singleId)}>Stop</button>
     </p>}
-    <div className="guest-results">
-      {team.job && <Result job={team.job} mode="network" />}
-      {single.job && <Result job={single.job} mode="baseline" />}
-    </div>
-    <table><thead><tr><th scope="col">Metric</th><th scope="col">Agent team</th><th scope="col">Single agent</th></tr></thead>
+    <ComparisonSummary data={summary} pending={pending} failed={failed} metrics={<table><thead><tr><th scope="col">Metric</th><th scope="col">Agent team</th><th scope="col">Single agent</th></tr></thead>
       <tbody>{["Elapsed time", "Model calls", "Total tokens", "Actual cost"].map((label, index) =>
         <tr key={label}><th scope="row">{label}</th><td>{left[index]}</td><td>{right[index]}</td></tr>
       )}</tbody>
-    </table>
+    </table>}/>
+    <div className="guest-results">
+      {team.job && <Result job={team.job} mode="network" comparisonAnswer={{text:summary?.team_answer ?? team.job.result?.conversational_answer ?? team.job.result?.answer ?? "", marks:summary?.team_marks}} />}
+      {single.job && <Result job={single.job} mode="baseline" comparisonAnswer={{text:summary?.single_answer ?? single.job.result?.conversational_answer ?? single.job.result?.answer ?? "", marks:summary?.single_checks?.findings.map(f=>f.text)}} />}
+    </div>
+
   </section>;
 }
 

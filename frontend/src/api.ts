@@ -81,6 +81,8 @@ export const api = {
     ),
   compareRun: (runId: string) =>
     reqJson<{ run_id: string }>(`/api/runs/${encodeURIComponent(runId)}/compare`, { method: "POST" }),
+  comparisonSummary: (runId: string) => reqJson<import("./components/ComparisonSummary").Summary>(
+    `/api/runs/${encodeURIComponent(runId)}/comparison/summary`),
   getComparison: (runId: string) =>
     reqJson<{ status: string; answer: string; error?: string | null }>(
       `/api/runs/${encodeURIComponent(runId)}/comparison`,

@@ -1,0 +1,20 @@
+.compare-summary { color:var(--text); margin-block:1.25rem 2rem; max-width:64rem }
+.compare-summary h2 {margin-block:.5rem 1rem}
+.compare-summary h3 {margin-block:1.4rem .55rem}
+.compare-summary p,.compare-summary blockquote {overflow-wrap:anywhere}
+.compare-verdict,.compare-methods>section,.compare-finding {background:var(--surface);border:1px solid var(--border);border-radius:12px;padding:.9rem 1.15rem}
+.compare-verdict {border-inline-start:4px solid var(--accent-2);background:var(--blue-soft)}
+.compare-verdict[data-tone=team] {border-inline-start-color:var(--green);background:var(--success-soft)}
+.compare-verdict[data-tone=single] {border-inline-start-color:var(--amber);background:var(--warning-soft)}
+.compare-verdict h3,.compare-methods h4 {margin:0}
+.compare-methods {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.8rem}
+.compare-finding {margin:.6rem 0}
+.compare-summary blockquote {border-inline-start:2px solid var(--border);padding-inline-start:.8rem;margin:.65rem 0;white-space:pre-wrap}
+.compare-summary details {margin-block:.7rem}
+.compare-summary summary {cursor:pointer}
+.compare-summary caption {text-align:left;padding:.65rem 0}
+.compare-summary details table {table-layout:auto}
+.compare-answer {white-space:pre-wrap;overflow-wrap:anywhere}
+.compare-answer u {text-decoration-style:dotted;text-decoration-thickness:2px;text-underline-offset:.2em}
+.compare-summary summary:focus-visible {outline:2px solid var(--accent);outline-offset:3px}
+@media(max-width:640px){.compare-methods{grid-template-columns:1fr}.compare-verdict,.compare-methods>section,.compare-finding{padding:.8rem}}

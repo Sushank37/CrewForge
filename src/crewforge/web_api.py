@@ -759,6 +759,25 @@ class JudgeSessionManager:
         ))
         return {"run_id": baseline_id}
 
+    async def comparison_summary(self, baseline_id: str):
+        from crewforge.comparison import stored_summary
+
+        conn = self._connect()
+        try:
+            row = conn.execute(
+                "SELECT b.comparison_for, u.input_snapshot_json FROM chat_messages b "
+                "JOIN chat_messages u ON u.run_id=b.comparison_for AND u.role='user' "
+                "AND u.chat_id=b.chat_id WHERE b.run_id=? AND b.mode='baseline'",
+                (baseline_id,),
+            ).fetchone()
+        finally:
+            conn.close()
+        if row is None:
+            return None
+        snapshot = json.loads(row["input_snapshot_json"] or "{}")
+        docs = {f"doc_{i}": d["content"] for i, d in enumerate(snapshot.get("documents", []), 1)}
+        return await stored_summary(self.db_path, row["comparison_for"], baseline_id, docs)
+
     def get_chat_comparison(self, run_id: str) -> dict[str, Any] | None:
         conn = self._connect()
         try:

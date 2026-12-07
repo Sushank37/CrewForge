@@ -1,0 +1,112 @@
+import { Fragment, useEffect, useState } from "react";
+import { api } from "../api";
+import { guestRequest } from "../guest";
+import "./comparisonSummary.css";
+
+interface Finding { text: string; kind: string; reason: string; why: string }
+interface Checks { findings: Finding[]; verified: number; unknown: number; spans: number }
+export interface Summary {
+  team?: {ms: number | null}; single?: {ms: number | null};
+  verdict: "team" | "tie" | "single" | "unknown"; reason: string;
+  team_checks?: Checks; single_checks?: Checks; objections?: Finding[];
+  changes?: { before?: string; after?: string; change: string; reason?: string }[];
+  caveats?: {statement?: string; reason?: string}[]; released_objections?: Finding[];
+  team_marks?: string[]; shared_snapshot?: boolean; fx?: boolean; removed?: number; flagged_release?: boolean;
+  checked?: number | null; reviewed?: number | null; repairs?: number | null;
+  draft?: string; team_answer?: string; single_answer?: string;
+}
+export function useSummary(teamId: string, singleId: string, ready: boolean, guest: boolean) {
+  const key = JSON.stringify([teamId, singleId, guest]);
+  const [data, setData] = useState<{key: string; value: Summary} | null>(null);
+  useEffect(() => {
+    if (!ready) return;
+    let active = true;
+    const request = guest ? guestRequest<Summary>(`/jobs/${encodeURIComponent(teamId)}/comparison/${encodeURIComponent(singleId)}`)
+      : api.comparisonSummary(singleId);
+    request.then(value => { if (active) setData({key,value}); }).catch(() => {
+      if (active) setData({key, value:{verdict:"unknown", reason:"The comparison trace is unavailable."}});
+    });
+    return () => { active = false; };
+  }, [key, teamId, singleId, ready, guest]);
+  return ready && data?.key === key ? data.value : null;
+}
+
+export function PlainAnswer({text, marks = []}: {text: string; marks?: string[]}) {
+  const ranges: {start:number; end:number}[] = [];
+  for (const mark of new Set(marks.filter(Boolean))) {
+    let start = text.indexOf(mark);
+    while (start >= 0) {
+      ranges.push({start, end:start+mark.length});
+      start = text.indexOf(mark,start+mark.length);
+    }
+  }
+  ranges.sort((a,b) => a.start-b.start || b.end-a.end);
+  let cursor = 0;
+  const parts = [];
+  const lines = (s: string) => s.split("\n").map((line,i) => <Fragment key={i}>{i>0 && <br/>}{line}</Fragment>);
+  for (const {start,end} of ranges) {
+    if (start < cursor) continue;
+    parts.push(<Fragment key={start}>{lines(text.slice(cursor,start))}<u>{lines(text.slice(start,end))}</u></Fragment>);
+    cursor=end;
+  }
+  return <div className="md-root compare-answer">{parts}{lines(text.slice(cursor))}</div>;
+}
+
+const grades = [
+  ["Grant 1","Behind","The team omitted citations."],
+  ["Grant 2","Ahead","The single agent inferred a pronoun absent from the records."],
+  ["Grant 3","Tie","Same scored content. The team kept a visible caveat."],
+  ["Grant 4","Tie","Both answers earned the same grade."],
+  ["Calibration 1","Ahead","The single agent asked for two extra signatures. The team counted the existing one."],
+  ["Calibration 2","Behind","The team lost the sentence naming the counted signer."],
+  ["Calibration 3","Ahead","The single agent inferred pronouns absent from the records."],
+];
+const checkNames: Record<string,string> = {arithmetic:"Exact arithmetic",date:"Date order",citation:"Citation lookup",quotation:"Quotation lookup",live:"Live-data check",attribute:"Record attribution",review:"Independent review",deterministic:"Deterministic check"};
+
+function Findings({items,label}: {items:Finding[]; label:string}) {
+  return <>{items.map((f,i) => <article className="compare-finding" key={i}>
+    <small>{label} · {checkNames[f.kind] ?? "Recorded check"}</small>
+    <blockquote>{f.text}</blockquote><p>{f.reason}</p><small>{f.why}</small>
+  </article>)}</>;
+}
+export function ComparisonSummary({data, pending, failed, metrics}: {
+  data: Summary | null; pending:boolean; failed:boolean; metrics:React.ReactNode;
+}) {
+  const [expanded,setExpanded]=useState(false);
+  const d=data;
+  const issues=(d?.objections?.length??0)+(d?.team_checks?.findings.length??0)+(d?.single_checks?.findings.length??0);
+  return <section className="compare-summary" aria-label="Why this comparison matters">
+    <h2>Why this comparison matters</h2>
+    <div className="compare-verdict" data-tone={d?.verdict ?? "unknown"}>
+      <h3>{failed ? "The single-agent answer is unavailable" : pending ? "Waiting for the single agent" :
+        !d || d.verdict==="unknown" ? "Not enough data" : d.verdict==="tie" ? "No difference on this question" :
+        d.verdict==="single" ? (d.flagged_release ? "The team release carries a qualification" : d.removed ? "The team removed draft content" : "The single agent did as well or better here") : "The team caught a problem the single agent shipped"}</h3>
+      <p>{failed ? "There are no two released answers to compare." : pending ? "The comparison will update when both answers are available." : d?.reason ?? "Waiting for the stored traces."}</p>
+    </div>
+    {d?.single_checks && <><h3>How each one produced its answer</h3>
+      <div className="compare-methods"><section><h4>Agent team</h4><p>{d.fx ? "Used the typed currency lookup." :
+        d.checked==null ? "Draft and review details are unavailable." :
+        `Checked ${d.checked} claims. Sent ${d.reviewed} distinct claims to review. Recorded ${d.repairs} repair proposals.`}</p>
+        {typeof d.draft==="string" && <details><summary>Original draft</summary><p className="compare-answer">{d.draft}</p></details>}
+      </section><section><h4>Single agent</h4><p>{d.fx ? "Used the typed currency lookup." : "Generated its own answer. Free checks examined that released text."}</p>
+        {d.shared_snapshot && <p>Both runs used the same evidence snapshot.</p>}</section></div>
+      <h3>Problems found</h3>
+      <p>{d.objections?.length ?? 0} recorded team objections · {d.single_checks.findings.length} findings in the single-agent answer</p>
+      {!issues && <p>No objection or failed check was recorded in the available data.</p>}
+      <Findings label="Team draft" items={d.objections??[]}/><Findings label="Team release" items={d.team_checks?.findings??[]}/>
+      {!!d.released_objections?.length && <details><summary>Objections also present in the release ({d.released_objections.length})</summary><Findings label="Team release" items={d.released_objections}/></details>}
+      <Findings label="Single-agent release" items={d.single_checks.findings}/>
+      {!d.fx && <p className="compare-note">Free checks could not establish every assertion in {d.team_checks?.unknown??0} team and {d.single_checks.unknown} single-agent passages.</p>}
+      {!!d.changes?.length && <details><summary>Draft edits ({d.changes.length})</summary>{d.changes.map((c,i)=>
+        <section key={i}><strong>{c.change}</strong>{c.before && <blockquote>{c.before}</blockquote>}{c.after && <p>{c.after}</p>}{c.reason && <small>{c.reason}</small>}</section>)}</details>}
+      {!!d.caveats?.length && <details><summary>Statements carrying a caveat ({d.caveats.length})</summary>{d.caveats.map((c,i)=><p key={i}>{c.statement} {c.reason}</p>)}</details>}
+    </>}
+    <h3>Run measurements</h3>{metrics}
+    <h3>What this means and what it doesn’t</h3>
+    <p>One run is one example. These checks can identify specific errors. They cannot grade the entire answer.</p>
+    <details onToggle={e=>setExpanded(e.currentTarget.open)}><summary>Blind evaluation of seven pairs · 3 ahead, 2 tied, 2 behind</summary>
+      {expanded && <table><caption>Blind grading, AI-assisted, against answer keys written before the runs</caption><thead><tr><th>Pair</th><th>Team result</th><th>Grading evidence</th></tr></thead>
+        <tbody>{grades.map(([name,outcome,note])=><tr key={name}><th scope="row">{name}</th><td>{outcome}</td><td>{note}</td></tr>)}</tbody></table>}
+    </details>
+  </section>;
+}

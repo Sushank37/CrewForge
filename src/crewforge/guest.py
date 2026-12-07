@@ -171,6 +171,13 @@ def create_guest_app(manager: PublicJobManager, *, public_domain: str) -> Starle
             result = await manager.get_task_result(task_id, guest_owner=owner)
         return _reply({"status": status, "trace": trace, "result": result})
 
+    async def comparison(request: Request) -> JSONResponse:
+        owner = _owner(request)
+        data = await manager.guest_comparison_summary(
+            request.path_params["task_id"], request.path_params["single_id"], owner,
+        ) if owner else None
+        return _reply(data) if data is not None else _reply({"error": "Comparison not found."}, 404)
+
     async def cancel(request: Request) -> JSONResponse:
         if not same_origin(request):
             return _reply({"error": "Same-origin request required."}, 403)
@@ -187,5 +194,6 @@ def create_guest_app(manager: PublicJobManager, *, public_domain: str) -> Starle
         Route("/chats/{chat_id}/messages", message, methods=["POST"]),
         Route("/jobs", submit, methods=["POST"]),
         Route("/jobs/{task_id}", inspect),
+        Route("/jobs/{task_id}/comparison/{single_id}", comparison),
         Route("/jobs/{task_id}/cancel", cancel, methods=["POST"]),
     ])

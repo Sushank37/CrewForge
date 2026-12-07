@@ -1,3 +1,4 @@
+import {ComparisonSummary, PlainAnswer, useSummary} from "./ComparisonSummary";
 import React, { useEffect, useRef, useState } from "react";
 import { api } from "../api";
 import type { ChatDetail, ChatMessage, TracePayload } from "../types";
@@ -296,14 +297,23 @@ function PrivateComparison({ runId, original, onBack }: {
     ];
   }
 
+  const pending = !singleAnswer || singleAnswer.status === "running";
+  const failed = !!error || !pending && !singleAnswer?.answer;
+  const summary = useSummary(original.run_id ?? "",runId,!pending && !failed,false);
   return <section className="public-card guest-comparison">
     <button type="button" className="public-secondary" onClick={onBack}>Back to chat</button>
     <h1>Compare answers</h1>
+    <ComparisonSummary data={summary} pending={pending} failed={failed} metrics={<table><thead><tr><th scope="col">Metric</th><th scope="col">Agent team</th>
+      <th scope="col">Single agent</th></tr></thead>
+      <tbody>{["Elapsed time", "Model calls", "Total tokens", "Actual cost"].map((label, idx) =>
+        <tr key={label}><th scope="row">{label}</th><td>{measurements(team)[idx]}</td>
+          <td>{measurements(single)[idx]}</td></tr>)}</tbody>
+    </table>}/>
     <div className="guest-results">
-      <article><h2>Agent team</h2><MarkdownRenderer content={historicalAnswer(original.content)} /></article>
+      <article><h2>Agent team</h2><PlainAnswer text={summary?.team_answer ?? original.content} marks={summary?.team_marks}/></article>
       <article><h2>Single agent</h2>
         {error && <p role="alert">{error}</p>}
-        {singleAnswer?.answer ? <MarkdownRenderer content={singleAnswer.answer} />
+        {singleAnswer?.answer ? <PlainAnswer text={summary?.single_answer ?? singleAnswer.answer} marks={summary?.single_checks?.findings.map(f=>f.text)}/>
           : !singleAnswer || singleAnswer.status === "running"
             ? <p role="status">The single agent is working…
               <button type="button" className="public-secondary" onClick={() => {
@@ -312,11 +322,6 @@ function PrivateComparison({ runId, original, onBack }: {
             </p> : <p>{singleAnswer.status === "cancelled" ? "Generation stopped." : "No answer was returned."}</p>}
       </article>
     </div>
-    <table><thead><tr><th scope="col">Metric</th><th scope="col">Agent team</th>
-      <th scope="col">Single agent</th></tr></thead>
-      <tbody>{["Elapsed time", "Model calls", "Total tokens", "Actual cost"].map((label, idx) =>
-        <tr key={label}><th scope="row">{label}</th><td>{measurements(team)[idx]}</td>
-          <td>{measurements(single)[idx]}</td></tr>)}</tbody>
-    </table>
+
   </section>;
 }

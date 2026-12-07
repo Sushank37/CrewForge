@@ -494,6 +494,17 @@ class PublicJobManager:
             guest_request_json=supplied, context=ctx,
         )
 
+    async def guest_comparison_summary(self, team_id: str, single_id: str, owner: str):
+        from crewforge.comparison import stored_summary
+
+        team = self._visible_job(team_id, owner)
+        single = self._visible_job(single_id, owner)
+        if not (team and single and team["mode"] == "network" and single["mode"] == "baseline"
+                and single["idempotency_key"] == f"guest-comparison:{team_id}"):
+            return None
+        docs = {d["doc_id"]: d["content"] for d in json.loads(team["reference_documents_json"])}
+        return await stored_summary(self.db_path, team_id, single_id, docs)
+
     async def compare_guest_job(self, task_id: str, guest_owner: str) -> dict[str, Any] | None:
         """Reuse the original inputs without exposing them or accepting replacements."""
         row = self._visible_job(task_id, guest_owner)

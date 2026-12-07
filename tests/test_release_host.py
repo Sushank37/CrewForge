@@ -190,6 +190,13 @@ def test_guest_and_mcp_share_jobs_and_limits_without_sharing_job_access(monkeypa
         assert single_result["result"]["answer"].startswith("Baseline:")
         assert single_result["result"]["verification"]["release_mode"] == "unverified_baseline"
         assert single_result["result"]["usage"]["model_calls"] > 0
+        summary_url = f"{path}/comparison/{single}"
+        summary = owner.get(summary_url).json()
+        assert summary["single_answer"].startswith("Baseline:")
+        assert summary["single"]["calls"] == single_result["result"]["usage"]["model_calls"]
+        assert owner.get(summary_url).json() == summary
+        assert stranger.get(summary_url).status_code == 404
+        assert owner.get(f"{path}/comparison/{team}").status_code == 404
         repeat = owner.post("/api/guest/jobs", json={"compare_to": team}, headers=owner_origin)
         assert repeat.json()["task_id"] == single
         assert len(providers) == 2
@@ -475,6 +482,9 @@ async def test_private_chat_uses_immutable_context_and_isolates_other_chats(tmp_
     comparison = await manager.compare_chat_run(two["run_id"])
     await asyncio.wait_for(manager._tasks[comparison["run_id"]], timeout=5)
     assert (await manager.compare_chat_run(two["run_id"])) == comparison
+    summary = await manager.comparison_summary(comparison["run_id"])
+    assert summary["single"]["calls"] > 0 and summary["team"]["calls"] > 0
+    assert await manager.comparison_summary(two["run_id"]) is None
     assert len(manager.get_chat(chat)["messages"]) == 4
     assert manager.get_chat(chat)["messages"][-1]["comparison_run_id"] == comparison["run_id"]
     assert "Check this ceiling." in calls[2].calls[0]["prompt"]
