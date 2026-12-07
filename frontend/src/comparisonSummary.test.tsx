@@ -22,6 +22,21 @@ describe("comparison summary",()=>{
     const html=render({verdict});expect(html).toContain(title);expect(html).toContain("Time, calls and cost");
     expect(html).not.toMatch(/>completed<|>partial</i);
   });
+  it("leads with the released-answer checks and counts applied repairs only",()=>{
+    const html=render({team_checks:checked,single_checks:checked,checked:5,reviewed:5,repairs:2,
+      objections:[{text:"Original draft claim",kind:"review",reason:"Incorrect",why:"Objection"}],
+      changes:[{change:"repaired"}]});
+    expect(html).toContain("No problems found by the automatic checks in either answer.");
+    expect(html).toContain("The team checked 5 claims, raised 1 objection and made 1 repair.");
+    expect(html).not.toContain("Not enough data");
+  });
+  it("distinguishes inconclusive findings from missing traces",()=>{
+    const html=render({team_checks:checked,single_checks:{...checked,findings:[
+      {text:"2+2=5",kind:"arithmetic",reason:"Wrong sum",why:"Incorrect amount"}]},
+      checked:1,reviewed:1,objections:[],changes:[]});
+    expect(html).toContain("The checks found issues to inspect");
+    expect(html).not.toContain("Not enough data");
+  });
   it("separates a removal from a quality judgment",()=>{
     expect(render({verdict:"single", removed:1})).toContain("The team removed draft content");
   });

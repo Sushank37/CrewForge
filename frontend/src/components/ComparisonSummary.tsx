@@ -13,7 +13,7 @@ export interface Summary {
   caveats?: {statement?: string; reason?: string}[]; released_objections?: Finding[];
   team_marks?: string[]; shared_snapshot?: boolean; fx?: boolean; removed?: number; flagged_release?: boolean;
   checked?: number | null; reviewed?: number | null; repairs?: number | null;
-  draft?: string; team_answer?: string; single_answer?: string;
+  team_answer?: string; single_answer?: string;
 }
 export function useSummary(teamId: string, singleId: string, ready: boolean, guest: boolean) {
   const key = JSON.stringify([teamId, singleId, guest]);
@@ -75,19 +75,29 @@ export function ComparisonSummary({data, pending, failed, metrics}: {
   const [expanded,setExpanded]=useState(false);
   const d=data;
   const issues=(d?.objections?.length??0)+(d?.team_checks?.findings.length??0)+(d?.single_checks?.findings.length??0);
+  const countsAvailable = d?.checked != null && d.checked > 0 && d.reviewed != null && d.reviewed > 0
+    && d.team_checks && d.single_checks && d.objections && d.changes;
+  const clean = countsAvailable && !d.fx && !d.flagged_release && !d.removed
+    && !d.team_checks?.findings.length && !d.single_checks?.findings.length;
+  const repairs = d?.changes?.filter(edit => edit.change === "repaired" || edit.change === "rewritten").length ?? 0;
+  const count = (n: number, noun: string) => `${n} ${noun}${n === 1 ? "" : "s"}`;
+  const noProblems = "No problems found by the automatic checks in either answer.";
   return <section className="compare-summary" aria-label="Why this comparison matters">
     <h2>Why this comparison matters</h2>
     <div className="compare-verdict" data-tone={d?.verdict ?? "unknown"}>
       <h3>{failed ? "The single-agent answer is unavailable" : pending ? "Waiting for the single agent" :
-        !d || d.verdict==="unknown" ? "Not enough data" : d.verdict==="tie" ? "No difference on this question" :
+        clean ? noProblems : !d ? "Loading comparison" :
+        d.verdict==="unknown" ? (countsAvailable ? "The checks found issues to inspect" : "Not enough data") : d.verdict==="tie" ? "No difference on this question" :
         d.verdict==="single" ? (d.flagged_release ? "The team release carries a qualification" : d.removed ? "The team removed draft content" : "The single agent did as well or better here") : "The team caught a problem the single agent shipped"}</h3>
-      <p>{failed ? "There are no two released answers to compare." : pending ? "The comparison will update when both answers are available." : d?.reason ?? "Waiting for the stored traces."}</p>
+      <p>{failed ? "There are no two released answers to compare." : pending ? "The comparison will update when both answers are available." :
+        clean ? `The team checked ${count(d.checked!, "claim")}, raised ${count(d.objections!.length, "objection")} and made ${count(repairs, "repair")}.` :
+        d?.reason ?? "Waiting for the stored traces."}</p>
+      {clean && d.verdict !== "unknown" && <p>{d.reason}</p>}
     </div>
     {d?.single_checks && <><h3>How each one produced its answer</h3>
       <div className="compare-methods"><section><h4>Agent team</h4><p>{d.fx ? "Used the typed currency lookup." :
         d.checked==null ? "Draft and review details are unavailable." :
         `Checked ${d.checked} claims. Sent ${d.reviewed} distinct claims to review. Recorded ${d.repairs} repair proposals.`}</p>
-        {typeof d.draft==="string" && <details><summary>Original draft</summary><p className="compare-answer">{d.draft}</p></details>}
       </section><section><h4>Single agent</h4><p>{d.fx ? "Used the typed currency lookup." : "Generated its own answer. Free checks examined that released text."}</p>
         {d.shared_snapshot && <p>Both runs used the same evidence snapshot.</p>}</section></div>
       <h3>Problems found</h3>

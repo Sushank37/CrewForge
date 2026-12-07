@@ -71,6 +71,25 @@ def test_source_attribute_edits_require_an_independent_baseline_finding():
     assert summarize(a, b, docs)["verdict"] != "team"
 
 
+def test_summary_excludes_private_draft_and_extra_event_fields():
+    a, b = pair(
+        changes=[
+            {
+                "change": "rewritten",
+                "before": "Old.",
+                "after": "New.",
+                "provider_payload": "private sentinel",
+            }
+        ]
+    )
+    a["events"][0]["payload"].update(draft="private sentinel", raw_output="private sentinel")
+    a["result"]["unverified_statements"] = [
+        {"statement": "Visible.", "reason": "Review.", "internal": "private sentinel"}
+    ]
+    out = summarize(a, b, {})
+    assert "draft" not in out and "private sentinel" not in str(out)
+
+
 def test_weaker_equal_missing_or_unknown():
     assert summarize(*pair(faster=True), {})["verdict"] == "single"
     assert (

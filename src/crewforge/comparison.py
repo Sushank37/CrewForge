@@ -8,6 +8,7 @@ from contextlib import closing
 from decimal import Decimal
 from pathlib import Path
 
+from crewforge.config import sanitize_error_message
 from crewforge.core.draft_text import disproved_date_order, draft_spans, quotation_missing
 from crewforge.core.draft_verify import _FLIGHT, _LIVE_QUANTITY, _LIVE_REQUEST
 from crewforge.core.record_prose import unsupported_record_attribute
@@ -120,7 +121,10 @@ def summarize(team, single, docs):
     drafts = payloads(team, "draft_answer_written")
     diffs = payloads(team, "draft_release_diff")
     diff = diffs[-1] if diffs else {}
-    changes = diff.get("changes", [])
+    changes = [
+        {key: item[key] for key in ("change", "before", "after", "reason") if key in item}
+        for item in diff.get("changes", [])
+    ]
     claims = {(c["claim_id"], c["version"]): c["statement"] for c in team.get("claims", [])}
     objections = []
     for v in team.get("review_verdicts", []):
@@ -129,7 +133,14 @@ def summarize(team, single, docs):
         sentence = claims.get((v["claim_id"], v["claim_version"]))
         if sentence:
             kind = "deterministic" if v["review_dimension"] == "draft_deterministic" else "review"
-            objections.append(dict(text=sentence, reason=v["rationale"], kind=kind, why=WHY[kind]))
+            objections.append(
+                dict(
+                    text=sentence,
+                    reason=sanitize_error_message(v["rationale"]),
+                    kind=kind,
+                    why=WHY[kind],
+                )
+            )
 
     def snapshot(trace):
         return next(
@@ -146,7 +157,10 @@ def summarize(team, single, docs):
     team_checks = check_text(ta, team["prompt"], docs)
     single_checks = check_text(sa, single["prompt"], docs)
     tm, sm = _metrics(tr), _metrics(sr)
-    caveats = tr.get("unverified_statements") or []
+    caveats = [
+        {key: item[key] for key in ("statement", "reason") if key in item}
+        for item in tr.get("unverified_statements") or []
+    ]
     removed = [c for c in changes if c.get("change") == "removed"]
     release_sentences = {s.text for s in draft_spans(ta)}
     released_objections = [v for v in objections if v["text"] in release_sentences]
@@ -279,7 +293,6 @@ def summarize(team, single, docs):
         else None,
         reviewed=len(reviewed) if drafts else None,
         repairs=len(payloads(team, "draft_repair_proposed")) if drafts else None,
-        draft=drafts[0].get("draft") if drafts else None,
         team_answer=ta,
         single_answer=sa,
     )
@@ -324,7 +337,21 @@ async def stored_summary(path, team_id, single_id, docs):
             with closing(sqlite3.connect(uri, uri=True, timeout=2)) as conn:
                 conn.row_factory = sqlite3.Row
                 conn.execute("BEGIN")
-                return summarize(read_run(conn, team_id), read_run(conn, single_id), docs)
+                summary = summarize(read_run(conn, team_id), read_run(conn, single_id), docs)
+
+                # Use the public trace redactor on every free-text value, including
+                # excerpts derived from released answers. Keep ordinary whitespace.
+                def redact(value):
+                    if isinstance(value, str):
+                        safe = sanitize_error_message(value, max_length=len(value) + 1)
+                        return value if value.strip() == safe else safe
+                    if isinstance(value, list):
+                        return [redact(item) for item in value]
+                    if isinstance(value, dict):
+                        return {key: redact(item) for key, item in value.items()}
+                    return value
+
+                return redact(summary)
         except (sqlite3.OperationalError, json.JSONDecodeError):
             return {"verdict": "unknown", "reason": "The stored comparison data is unavailable."}
 
