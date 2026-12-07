@@ -204,7 +204,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
         onClick={() => setShowActivity(!showActivity)} aria-expanded={showActivity}><InterfaceIcon name="activity" /> Agent activity</button>}
     </div>
     {error && <div className="alert-error" role="alert">{error}</div>}
-    {comparison ? <PrivateComparison runId={comparison.runId} original={comparison.original}
+    {comparison ? <PrivateComparison prompt={chat?.messages.find(m=>m.run_id===comparison.original.run_id && m.role==="user")?.content} runId={comparison.runId} original={comparison.original}
       onBack={() => setComparison(null)} /> : <>
       <div className="chat-messages conversation-timeline" aria-label="Conversation">
         {(!chat || chat.messages.length === 0) && <ConversationWelcome />}
@@ -254,8 +254,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
   </div>;
 };
 
-function PrivateComparison({ runId, original, onBack }: {
-  runId: string; original: ChatMessage; onBack: () => void;
+function PrivateComparison({ runId, original, onBack, prompt }: {
+  prompt?: string; runId: string; original: ChatMessage; onBack: () => void;
 }) {
   const [single, setSingle] = useState<TracePayload | null>(null);
   const [singleAnswer, setSingleAnswer] = useState<{ status: string; answer: string } | null>(null);
@@ -303,7 +303,9 @@ function PrivateComparison({ runId, original, onBack }: {
   return <section className="public-card guest-comparison">
     <button type="button" className="public-secondary" onClick={onBack}>Back to chat</button>
     <h1>Compare answers</h1>
-    <ComparisonSummary data={summary} pending={pending} failed={failed} metrics={<table><thead><tr><th scope="col">Metric</th><th scope="col">Agent team</th>
+    <ComparisonSummary prompt={prompt} team={{claims:team?.claims,verdicts:team?.review_verdicts,evidence:team?.evidence,
+      events:team?.execution_events,tools:team?.tool_executions}}
+      single={{evidence:single?.evidence}} data={summary} pending={pending} failed={failed} metrics={<table><thead><tr><th scope="col">Metric</th><th scope="col">Agent team</th>
       <th scope="col">Single agent</th></tr></thead>
       <tbody>{["Elapsed time", "Model calls", "Total tokens", "Actual cost"].map((label, idx) =>
         <tr key={label}><th scope="row">{label}</th><td>{measurements(team)[idx]}</td>

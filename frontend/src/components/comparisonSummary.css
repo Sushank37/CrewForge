@@ -18,3 +18,11 @@
 .compare-answer u {text-decoration-style:dotted;text-decoration-thickness:2px;text-underline-offset:.2em}
 .compare-summary summary:focus-visible {outline:2px solid var(--accent);outline-offset:3px}
 @media(max-width:640px){.compare-methods{grid-template-columns:1fr}.compare-verdict,.compare-methods>section,.compare-finding{padding:.8rem}}
+.compare-backing { margin: .6rem 0 0 }
+.compare-backing > div { display:flex; justify-content:space-between; align-items:baseline; gap:1rem; padding:.5rem 0; border-top:1px solid var(--border) }
+.compare-backing dt,.compare-timeline span { color:var(--muted) }
+.compare-backing dd { font-variant-numeric:tabular-nums; margin:0; text-align:right }
+.compare-timeline,.compare-context { padding:1rem 1.2rem; border-radius:12px; background:var(--surface) }
+.compare-timeline { padding-inline-start:2.5rem }
+.compare-timeline li { padding:.4rem 0 .5rem .2rem }
+.compare-timeline span { display:block; margin-top:.25rem; overflow-wrap:anywhere }

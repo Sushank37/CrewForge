@@ -1,5 +1,5 @@
 import type {
-  RunModeType, TraceAgent, TraceEvent, TraceEvidence, TracePayload, TracePeerMessage,
+  RunModeType, TraceAgent, TraceClaim, TraceEvent, TraceEvidence, TracePayload, TracePeerMessage,
   TraceTask, TraceTool, TraceVerdict,
 } from "./types";
 
@@ -17,6 +17,7 @@ interface GuestStatus {
 
 interface GuestTrace {
   trace_available?: boolean;
+  claims_and_evidence_lineage?: TraceClaim[];
   agents: TraceAgent[];
   assignments: TraceTask[];
   messages: TracePeerMessage[];

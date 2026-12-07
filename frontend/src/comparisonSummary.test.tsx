@@ -26,7 +26,7 @@ describe("comparison summary",()=>{
     const html=render({team_checks:checked,single_checks:checked,checked:5,reviewed:5,repairs:2,
       objections:[{text:"Original draft claim",kind:"review",reason:"Incorrect",why:"Objection"}],
       changes:[{change:"repaired"}]});
-    expect(html).toContain("No problems found by the automatic checks in either answer.");
+    expect(html).toContain("The team revised its draft before release");
     expect(html).toContain("The team checked 5 claims, raised 1 objection and made 1 repair.");
     expect(html).not.toContain("Not enough data");
   });

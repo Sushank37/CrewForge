@@ -137,7 +137,7 @@ function Result({ job, mode, showAnswer = true, comparisonAnswer }: {
           <small>{tool.success ? (tool.inputs_grounded ? "Grounded inputs" : "Inputs not verified") : "Execution failed"}</small>
         </li>)}</ul>
       </details>}
-      {!!result?.sources.length && <details>
+      {!!result?.sources?.length && <details>
         <summary>Sources ({result.sources.length})</summary>
         <ul>{result.sources.map((source) => <li key={source.source_ref}>
           {source.title || source.source_ref}
@@ -220,14 +220,20 @@ function GuestActivity({ taskId }: { taskId: string }) {
   </>;
 }
 
-function GuestComparison({ teamId, singleId, onBack, onStop }: {
-  teamId: string; singleId: string; onBack: () => void; onStop: (taskId: string) => void;
+function GuestComparison({ teamId, singleId, onBack, onStop, prompt }: {
+  teamId: string; singleId: string; prompt?: string; onBack: () => void; onStop: (taskId: string) => void;
 }) {
   const team = useJob(teamId);
   const single = useJob(singleId);
   const pending = !single.job || isActive(single.job);
   const failed = !!single.error || !!single.job && !pending && !single.job.result?.answer;
   const summary = useSummary(teamId,singleId,!!team.job?.result && !pending && !failed,true);
+  function evidence(job: GuestJob | null) {
+    const trace=job?.trace?.trace_available === false ? null : job?.trace;
+    return {claims:trace?.claims_and_evidence_lineage, verdicts:trace?.review_decisions,
+      events:trace?.events, tools:trace?.tool_executions, sources:job?.result?.sources?.length,
+      evidence:job?.result?.evidence};
+  }
   const left = metrics(team.job, summary?.team?.ms);
   const right = metrics(single.job, summary?.single?.ms);
   return <section className="public-card guest-comparison">
@@ -238,7 +244,7 @@ function GuestComparison({ teamId, singleId, onBack, onStop }: {
     {pending && !failed && <p role="status">The single agent is working…
       <button type="button" className="public-secondary" onClick={() => onStop(singleId)}>Stop</button>
     </p>}
-    <ComparisonSummary data={summary} pending={pending} failed={failed} metrics={<table><thead><tr><th scope="col">Metric</th><th scope="col">Agent team</th><th scope="col">Single agent</th></tr></thead>
+    <ComparisonSummary team={evidence(team.job)} single={evidence(single.job)} prompt={prompt} data={summary} pending={pending} failed={failed} metrics={<table><thead><tr><th scope="col">Metric</th><th scope="col">Agent team</th><th scope="col">Single agent</th></tr></thead>
       <tbody>{["Elapsed time", "Model calls", "Total tokens", "Actual cost"].map((label, index) =>
         <tr key={label}><th scope="row">{label}</th><td>{left[index]}</td><td>{right[index]}</td></tr>
       )}</tbody>
@@ -444,7 +450,7 @@ export function GuestExperience(props: PublicProps) {
               aria-expanded={activity === (active ?? last)?.task_id}
               onClick={() => setActivity(activity ? null : (active ?? last)!.task_id)}><InterfaceIcon name="activity" /> Agent activity</button>}
           </div>
-          {comparison ? <GuestComparison {...comparison} onBack={() => setComparison(null)} onStop={stop} /> : <>
+          {comparison ? <GuestComparison {...comparison} prompt={chat?.turns.find(t=>t.task_id===comparison.teamId)?.prompt} onBack={() => setComparison(null)} onStop={stop} /> : <>
             {availability?.message && <p className="guest-availability" role="status">{availability.message}</p>}
             {error && <p className="guest-availability alert-error" role="alert">{error}</p>}
             <div className="conversation-timeline" aria-label="Conversation">
