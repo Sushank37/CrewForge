@@ -1,10 +1,12 @@
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import {
   CHARACTER_ROSTER,
   pickSpecialistCharacter,
   pickVerifierCharacter,
 } from "./characters/CharacterSet";
-import { deriveStage, isVerificationBlocked } from "./components/AiOfficeWorkspace";
+import { AiOfficeWorkspace, deriveStage, isVerificationBlocked } from "./components/AiOfficeWorkspace";
 import type { TracePayload } from "./types";
 
 describe("CrewForge 16-Character Roster", () => {
@@ -50,6 +52,19 @@ describe("CrewForge 16-Character Roster", () => {
     expect(isVerificationBlocked(blockedTrace)).toBe(true);
     const stage = deriveStage(blockedTrace, false);
     expect(stage.blocked).toBe(true);
-    expect(stage.headline).toBe("Verification Blocked Release");
+    expect(stage.headline).toBe("");
+    const header = (trace: TracePayload) => {
+      const host = document.createElement("div");
+      host.innerHTML = renderToStaticMarkup(createElement(AiOfficeWorkspace, { trace, isRunning: false, mode: "network" }));
+      return host.querySelector(".office-header")!;
+    };
+    for (const gate of [blockedTrace.honesty_gate, undefined, { passed: false, release_mode: "partial" }]) {
+      const element = header({...blockedTrace, status: "completed", honesty_gate: gate});
+      expect(element.querySelector(".office-pill, .office-title-block")).toBeNull();
+      expect(element.textContent).toContain("Collapse");
+    }
+    const approved = header({...blockedTrace, status: "completed", honesty_gate: { passed: true, release_mode: "full" }});
+    expect(approved.querySelector(".office-pill")?.textContent).toBe("Approved");
+    expect(approved.textContent).toContain("The Honesty Gate approved this release.");
   });
 });

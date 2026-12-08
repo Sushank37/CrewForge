@@ -79,24 +79,7 @@ export function deriveStage(trace: TracePayload | null, isRunning: boolean): {
       leadBubble: "Execution failed.",
     };
   }
-  if ((status === "completed" || status === "partial" || types.has("run_completed")) && blocked) {
-    const isIncomplete = status === "partial" && trace.honesty_gate?.release_mode !== "blocked";
-    return {
-      step: 4,
-      blocked: true,
-      releaseOutcome: "blocked",
-      headline: isIncomplete
-        ? "Incomplete Execution (No Verified Release)"
-        : "Verification Blocked Release",
-      subline: isIncomplete
-        ? "Execution ended early and no verified claims were released."
-        : "Honesty Gate blocked release; no verified claims could be delivered.",
-      leadBubble: isIncomplete
-        ? "Incomplete execution — no verified release."
-        : "Release blocked by Honesty Gate.",
-    };
-  }
-  if (status === "completed" || status === "partial" || types.has("run_completed")) {
+  if (status === "completed" || status === "partial" || status === "completed_with_unverified" || types.has("run_completed")) {
     if (String(trace.mode || "").toLowerCase() === "baseline") {
       return {
         step: 4,
@@ -107,16 +90,14 @@ export function deriveStage(trace: TracePayload | null, isRunning: boolean): {
         leadBubble: "Baseline output ready (unverified).",
       };
     }
-    const isPartial = releaseOutcome === "partial";
+    const approved = releaseOutcome === "full" && trace.honesty_gate?.passed === true;
     return {
       step: 4,
-      blocked: false,
+      blocked,
       releaseOutcome,
-      headline: isPartial ? "Partial Verified Release" : "Mission Accomplished",
-      subline: isPartial
-        ? `${trace.roster?.length || 1} agents collaborated · verified subset released, unverified claims withheld`
-        : `${trace.roster?.length || 1} agents collaborated · ${events.length} persisted events`,
-      leadBubble: isPartial ? "Released verified subset." : "Verified & delivered final answer!",
+      headline: approved ? "Release approved" : "",
+      subline: approved ? "The Honesty Gate approved this release." : "",
+      leadBubble: approved ? "Verified & delivered final answer!" : "",
     };
   }
   if (types.has("honesty_gate_evaluated") || types.has("synthesis_completed")) {
@@ -382,7 +363,7 @@ export const AiOfficeWorkspace: React.FC<AiOfficeProps> = ({ trace, isRunning, m
       aria-label="AI Office Workspace"
     >
       <div className="office-header">
-        <div className="office-title-block">
+        {stage.headline && <div className="office-title-block">
           <div className="office-headline">
             {isRunning && trace?.waiting_for_provider
               ? "Waiting for Provider Quota..."
@@ -393,35 +374,21 @@ export const AiOfficeWorkspace: React.FC<AiOfficeProps> = ({ trace, isRunning, m
               ? trace.waiting_reason || "Waiting for provider rate-limit reset..."
               : stage.subline}
           </div>
-        </div>
+        </div>}
         <div className="office-header-actions">
-          {!isRunning && (stage.releaseOutcome === "partial" || stage.releaseOutcome === "full") ? (
-            elapsed !== "—" && <span>{elapsed}</span>
-          ) : (
-            <span
-              className={`office-pill ${
-                isRunning
-                  ? trace?.waiting_for_provider
-                    ? "pill-warn"
-                    : "pill-live"
-                  : stage.releaseOutcome === "blocked"
-                  ? "pill-error"
-                  : "pill-idle"
-              }`}
-            >
+          {isRunning ? (
+            <span className={`office-pill ${trace?.waiting_for_provider ? "pill-warn" : "pill-live"}`}>
               <span className="pulse-dot" />
-              {isRunning
-                ? trace?.waiting_for_provider
-                  ? "Waiting for Provider"
-                  : "Live Execution"
-                : stage.releaseOutcome === "blocked"
-                ? "Release Blocked"
-                : mode === "baseline"
-                ? "Baseline"
-                : "Standby"}
-              {elapsed !== "—" ? ` · ${elapsed}` : ""}
+              {trace?.waiting_for_provider ? "Waiting for Provider" : "Live Execution"}
+              {elapsed !== "—" && ` · ${elapsed}`}
             </span>
-          )}
+          ) : stage.releaseOutcome === "full" && trace?.honesty_gate?.passed === true ? (
+            <span className="office-pill pill-success">Approved{elapsed !== "—" && ` · ${elapsed}`}</span>
+          ) : stage.releaseOutcome === "none" && stage.headline ? (
+            <span className="office-pill pill-idle"><span className="pulse-dot" />
+              {mode === "baseline" ? "Baseline" : "Standby"}{elapsed !== "—" && ` · ${elapsed}`}
+            </span>
+          ) : null}
           <button
             type="button"
             className="btn-ghost btn-sm"
