@@ -27,7 +27,7 @@ describe("comparison summary",()=>{
       objections:[{text:"Original draft claim",kind:"review",reason:"Incorrect",why:"Objection"}],
       changes:[{change:"repaired"}]});
     expect(html).toContain("The team revised its draft before release");
-    expect(html).toContain("The team checked 5 claims, raised 1 objection and made 1 repair.");
+    expect(html).toContain("The team released 1 claim, raised 1 objection and made 1 repair.");
     expect(html).not.toContain("Not enough data");
   });
   it("distinguishes inconclusive findings from missing traces",()=>{

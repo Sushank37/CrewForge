@@ -18,23 +18,61 @@ const normalize = (s: string) => s.trim().replace(/\s+/g, " ");
 function passages(answer: string) {
   return answer.split(/\n[ \t]*\n|\n(?=[ \t]*(?:[-*•]|\d+[.)])\s)/).flatMap(block => {
     const refs = [...block.matchAll(citation)].flatMap(m => m[1].toLowerCase().match(/(?:doc|up)_\d+/g) ?? []);
-    return block.trim().replace(/^(?:[-*•]|\d+[.)])\s+/, "")
+    const pieces = block.trim().replace(/^(?:[-*•]|\d+[.)])\s+/, "")
       .split(/(?<=[.!?])\s+(?=[A-Z0-9*“\[])/)
-      .map(s => ({text: s.replace(citation, "").trim().replace(/\s+([.,;:!?])/g,"$1"), refs}))
-      .filter(p => p.text && !/^(?:[\[\]()*,;\s]|(?:doc|up)_\d+)+$/i.test(p.text)
-        && !/^(?:#+\s+.+|\*\*[^*]+\*\*)$/.test(p.text));
+      .map(s => ({raw: s, text: s.replace(citation, "").trim().replace(/\s+([.,;:!?])/g,"$1"), refs}));
+    const result: typeof pieces = [];
+    for (const piece of pieces) {
+      // A trailing citation after the sentence period belongs to its predecessor
+      // in this block. Do not count it as a claim or spread it over the paragraph.
+      if (/^(?:[\[\]()*,;\s]|(?:doc|up)_\d+)+$/i.test(piece.raw)) {
+        const previous = result.at(-1);
+        if (previous) previous.raw += " " + piece.raw;
+      } else if (piece.text && !/^(?:#+\s+.+|\*\*[^*]+\*\*)$/.test(piece.text)) {
+        result.push(piece);
+      }
+    }
+    return result;
   });
 }
 
-export function backing(answer: string, total: number, trace?: PairTrace) {
+// Shared inputs identify records; each numerator is counted on its own released text.
+export function suppliedRecords(prompt: string, evidence: TraceEvidence[] = []) {
+  const ids = new Set<string>();
+  for (const doc of evidence) {
+    if (doc.source_type === "user_supplied_document" && doc.source_ref) {
+      ids.add(doc.source_ref.toLowerCase());
+    }
+  }
+  // Records can also be supplied inline under numbered headings.
+  for (const m of prompt.matchAll(/^\s*(?:#{1,6} )?record (\d+)\s*(?:\([^\n)]*\)\s*)?:/gim)) {
+    ids.add(`record ${m[1]}`);
+  }
+  return ids;
+}
+
+function citesRecord(raw: string, records: Set<string>) {
+  for (const bracket of raw.matchAll(/\(([^()\n]+)\)|\[([^\[\]\n]+)\]/g)) {
+    const label = (bracket[1] ?? bracket[2]).toLowerCase();
+    for (const m of label.matchAll(/\bdoc_\d+\b/g)) {
+      if (records.has(m[0])) return true;
+    }
+    for (const group of label.matchAll(/\brecords?\s+(\d+(?:\s*(?:,|and|&)\s*\d+)*)/g)) {
+      for (const n of group[1].match(/\d+/g) ?? []) {
+        if (records.has(`record ${n}`) || records.has(`doc_${n}`)) return true;
+      }
+    }
+  }
+  return false;
+}
+
+export function backing(answer: string, total: number, trace?: PairTrace, records = suppliedRecords("", trace?.evidence)) {
   const spans = passages(answer);
   const verdicts = trace?.verdicts?.filter(v =>
     ["draft_verification","draft_semantic_only","draft_reviewed_illustration"].includes(v.review_dimension ?? "") &&
     ["approve","reject","needs_revision"].includes(v.decision ?? v.verdict ?? ""));
   const key = (id:string, version:number) => JSON.stringify([id,version]);
   const reviewedIds = new Set(verdicts?.map(v => key(v.claim_id,v.claim_version)));
-  const approved = new Set(verdicts?.filter(v => (v.decision ?? v.verdict) === "approve")
-    .map(v => key(v.claim_id,v.claim_version))).size;
   const current = new Map<string,NonNullable<PairTrace["claims"]>[number]>();
   for (const claim of trace?.claims ?? []) {
     if ((current.get(claim.claim_id)?.version ?? -1) < claim.version) current.set(claim.claim_id,claim);
@@ -58,7 +96,6 @@ export function backing(answer: string, total: number, trace?: PairTrace) {
   // The independent reviewer persists passage citations only after verbatim
   // verification. Recover those linked excerpts from the guest or private trace.
   const byId = new Map(trace?.evidence?.map(e => [e.evidence_id,e]));
-  const linkedQuotes = new Set<string>();
   for (const c of current.values()) {
     if (!reviewedIds.has(key(c.claim_id,c.version))) continue;
     reviewedText.push(normalize(c.statement));
@@ -68,7 +105,6 @@ export function backing(answer: string, total: number, trace?: PairTrace) {
       if (e.source_type !== "external_retrieved" || !e.excerpt) continue;
       if (!docs?.some(d => (d.evidence_id===e.source_ref || d.source_ref===e.source_ref) && d.excerpt.includes(e.excerpt))) continue;
       hasQuote=true;
-      linkedQuotes.add(JSON.stringify([c.claim_id,c.version,e.evidence_id]));
     }
     if (hasQuote) linked.push(normalize(c.statement));
   }
@@ -85,12 +121,11 @@ export function backing(answer: string, total: number, trace?: PairTrace) {
   const draft = trace?.events?.find(e => e.event_type === "draft_extracted_deterministically");
   const count = (draft?.details ?? draft?.payload)?.claims;
   return {
+    cited: aligned && records.size ? spans.filter(span => citesRecord(span.raw, records)).length : null,
     reviewed: aligned && trace?.claims && verdicts ? matched(reviewedText) : null,
-    approved: verdicts ? approved : null,
     backed: aligned && docs?.length ? backed : null,
     reviewedQuotes: aligned && docs?.length && trace?.claims && verdicts
       ? matched(linked) : null,
-    linkedQuotes: docs?.length && trace?.claims && verdicts ? linkedQuotes.size : null,
     quotes: aligned && docs?.length ? {matches,total:quotes} : null,
     draft: typeof count === "number" ? count : null,
   };

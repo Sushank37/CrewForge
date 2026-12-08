@@ -26,3 +26,8 @@
 .compare-timeline { padding-inline-start:2.5rem }
 .compare-timeline li { padding:.4rem 0 .5rem .2rem }
 .compare-timeline span { display:block; margin-top:.25rem; overflow-wrap:anywhere }
+
+.compare-backing dd { overflow-wrap:anywhere }
+.compare-backing > div:first-child { font-weight:600 }
+.compare-count-notes { font-size:.85rem; line-height:1.5; color:var(--muted) }
+.compare-count-notes p { margin:.35rem 0 }

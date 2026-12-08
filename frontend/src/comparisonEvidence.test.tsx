@@ -36,7 +36,8 @@ describe("trace-backed tie presentation",()=>{
     const html=render({...base,reviewed:undefined,changes:undefined,reason:"Full trace unavailable."});
     expect(html).toContain("Same answer from both.");
     expect(html).toContain("Full trace unavailable.");
-    expect(html).toContain("Rewrites not tracked.");
+    expect(html).not.toMatch(/not tracked/i);
+    expect(html).toContain("Some counts are not recorded");
   });
   it("distinguishes a revised conclusion from a presentation-only edit",()=>{
     const change={change:"repaired",before:"The result is 3.",after:"The result is 4."};
@@ -66,6 +67,64 @@ describe("trace-backed tie presentation",()=>{
     expect(backing('The record states “blue” [doc_2].',1,trace).backed).toBe(0);
     expect(multiplier(1,0)).toBeNull();expect(multiplier(undefined,1)).toBeNull();expect(multiplier(0,1)).toBe("0");
     const html=render({...base,team:undefined,single:undefined});
-    expect(html).toContain("Cost ratio unavailable");expect(html).toContain("Not tracked");
+    expect(html).toContain("Cost ratio unavailable");expect(html).not.toMatch(/not tracked/i);
+  });
+});
+
+describe("released claim counts", () => {
+  const page = (data: Summary, team?: PairTrace, prompt?: string) => {
+    const node = document.createElement("div");
+    node.innerHTML = renderToStaticMarkup(<ComparisonSummary data={data} pending={false} failed={false}
+      metrics={<table aria-label="Run measurements"/>} team={team} prompt={prompt}/>);
+    expect(node.textContent).not.toMatch(/not tracked/i);
+    return node;
+  };
+  it.each([13, 7])("keeps the C-88 team's eight released claims separate from %i baseline claims", singleSize => {
+    const statements = Array.from({length: 13}, (_, i) =>
+      `Proposition ${i + 1}${i < 5 ? " (Record 2)" : ""}.`);
+    const team: PairTrace = {
+      claims: statements.map((statement,i) => ({...claim,statement,claim_id:String(i)})),
+      verdicts: statements.map((_,i) => ({...reviewed,claim_id:String(i)})),
+      events: [], evidence: [],
+    };
+    const singleStatements = Array.from({length:singleSize},(_,i) => `Other claim ${i}${i < 3 ? " (Record 1)" : ""}.`);
+    const node = page({...base,checked:13,reviewed:13,
+      team_answer:statements.slice(0,8).join(" "),single_answer:singleStatements.join(" "),
+      team_checks:{...checks,spans:8,unknown:8},single_checks:{...checks,spans:singleSize,unknown:singleSize}},
+      team,"Use the records.\nRecord 1 (Policy): policy text.\nRecord 2 (Register): register text.");
+    const [singleCard,teamCard] = [...node.querySelectorAll(".compare-methods section")];
+    const rows = (card: Element) => Object.fromEntries([...card.querySelectorAll("dl div")].map(row =>
+      [row.querySelector("dt")!.textContent,row.querySelector("dd")!.textContent]));
+    expect(rows(teamCard)).toMatchObject({"Independent reviewer verdict":"8 of 8",
+      "Claims that cite a supplied record":"5 of 8","Marks unverified material":"nothing flagged"});
+    expect(rows(singleCard)).toMatchObject({"Independent reviewer verdict":`0 of ${singleSize}`,
+      "Claims that cite a supplied record":`3 of ${singleSize}`,"Independent review step":"none",
+      "Marks unverified material":"no review step"});
+    expect(teamCard.querySelector("dt")?.textContent).toBe("Independent reviewer verdict");
+    expect(teamCard.textContent).not.toContain(String(singleSize));
+    expect(node.querySelector(".compare-timeline")?.textContent).not.toContain("13");
+    expect(node.querySelector(".compare-count-notes")?.textContent).toContain(`parse ${8+singleSize} passages`);
+  });
+  it("counts a citation once on the sentence that contains it and requires a supplied record",()=>{
+    const answer="The first claim stands. The next has support [doc_1] [doc_1]. The last cites (Record 90).";
+    expect(backing(answer,3,trace).cited).toBe(1);
+    expect(backing(answer,3).cited).toBeNull();
+    expect(backing("First point. Second point. [doc_1; doc_1]",2,trace).cited).toBe(1);
+    expect(backing(answer,2,trace).cited).toBeNull();
+  });
+  it("omits unknown rows and shows one footnote without turning missing review data into zero",()=>{
+    const node=page(base);
+    expect(node.querySelectorAll(".compare-count-notes p:last-child")).toHaveLength(1);
+    expect(node.querySelector(".compare-methods section:last-child")?.textContent).not.toContain("Independent reviewer verdict");
+    expect(node.textContent).not.toContain("evidence quote");
+  });
+  it("keeps the GCD control and typed FX pair free of record citation rows",()=>{
+    const gcd={...base,team_answer:"The greatest common divisor is 12.",single_answer:"The greatest common divisor is 12."};
+    const node=page({...gcd,team_checks:{...checks,unknown:0},single_checks:{...checks,unknown:0}});
+    expect(node.textContent).not.toContain("cite a supplied record");
+    expect(node.textContent).not.toContain("could not parse");
+    const fx=page({...base,fx:true,shared_snapshot:true,verdict:"tie"});
+    expect(fx.textContent).toContain("same typed currency lookup");
+    expect(fx.querySelector(".compare-count-notes")).toBeNull();
   });
 });

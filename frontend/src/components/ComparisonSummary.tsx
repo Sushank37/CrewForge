@@ -94,14 +94,14 @@ export function ComparisonSummary({data, pending, failed, metrics, team, single,
   const hasAdditions = d?.team_marks?.some(text=>!d.changes?.some(e=>e.after===text));
   const tie = !!same && !contentEdit && !hasAdditions;
   const fxTie = d?.fx && d.verdict==="tie" && !!d.shared_snapshot;
+  const unknown = d?.team_checks && d.single_checks ? d.team_checks.unknown + d.single_checks.unknown : 0;
   const findings = d?.single_checks && <>
       <h3>Problems found</h3>
-      <p>{d.objections?.length ?? "Untracked"} recorded team objections · {d.single_checks.findings.length} findings in the single-agent answer</p>
+      <p>{d.objections && `${d.objections.length} recorded team objections ·`} {d.single_checks.findings.length} findings in the single-agent answer</p>
       {!issues && <p>No objection or failed check was recorded in the available data.</p>}
       <Findings label="Team draft" items={d.objections??[]}/><Findings label="Team release" items={d.team_checks?.findings??[]}/>
       {!!d.released_objections?.length && <details><summary>Objections also present in the release ({d.released_objections.length})</summary><Findings label="Team release" items={d.released_objections}/></details>}
       <Findings label="Single-agent release" items={d.single_checks.findings}/>
-      {!d.fx && <p className="compare-note">Free checks could not establish every assertion in {d.team_checks?.unknown ?? "an untracked number of"} team and {d.single_checks.unknown} single-agent passages.</p>}
     </>;
   return <section className="compare-summary" aria-label="Why this comparison matters">
     <h2>Why this comparison matters</h2>
@@ -113,7 +113,7 @@ export function ComparisonSummary({data, pending, failed, metrics, team, single,
         d.verdict==="unknown" ? (countsAvailable ? "The checks found issues to inspect" : "Not enough data") : d.verdict==="tie" ? "No difference on this question" :
         d.verdict==="single" ? (d.flagged_release ? "The team release carries a qualification" : d.removed ? "The team removed draft content" : "The single agent did as well or better here") : "The team caught a problem the single agent shipped"}</h3>
       <p>{failed ? "There are no two released answers to compare." : pending ? "The comparison will update when both answers are available." :
-        clean ? `The team checked ${count(d.checked!, "claim")}, raised ${count(d.objections!.length, "objection")} and made ${count(repairs, "repair")}.` :
+        clean ? `The team released ${count(d.team_checks!.spans, "claim")}, raised ${count(d.objections!.length, "objection")} and made ${count(repairs, "repair")}.` :
         d?.reason ?? "Waiting for the stored traces."}</p>
       {tie && <p>Both released answers state the same result. The automatic checks flagged neither answer.</p>}
       {clean && d.verdict !== "unknown" && <p>{d.reason}</p>}
@@ -121,11 +121,16 @@ export function ComparisonSummary({data, pending, failed, metrics, team, single,
     {d?.single_checks && <>
       {!tie && findings}
       {!!d.caveats?.length && <details><summary>Statements carrying a caveat ({d.caveats.length})</summary>{d.caveats.map((c,i)=><p key={i}>{c.statement} {c.reason}</p>)}</details>}
-      <ComparisonPanels d={d} team={team} single={single}/>
+      <ComparisonPanels d={d} team={team} single={single} prompt={prompt}/>
       {tie && issues>0 && <details><summary>Inspect the recorded objections ({issues})</summary>{findings}</details>}
       <TieContext d={d} tie={!!tie || d.verdict==="tie"}/>
     </>}
     <h3>Run measurements</h3>{metrics}
+    {!pending && !failed && d && !d.fx && <footer className="compare-count-notes">
+      {unknown > 0 && <p>Automatic checks could not parse {unknown} {unknown === 1 ? "passage" : "passages"} for a conclusive result ({d.team_checks?.unknown} team, {d.single_checks?.unknown} single agent). That is not a finding of an error. Team passages with a matched verdict received independent review. Single-agent passages received no reviewer check.</p>}
+      {/* The trace records date-order findings, but no count of date comparisons attempted. */}
+      <p>Some counts are not recorded in this run's trace.</p>
+    </footer>}
     <h3>What this means and what it doesn’t</h3>
     <p>One run is one example. These checks can identify specific errors. They cannot grade the entire answer.</p>
     <details onToggle={e=>setExpanded(e.currentTarget.open)}><summary>Blind evaluation of seven pairs · 3 ahead, 2 tied, 2 behind</summary>
