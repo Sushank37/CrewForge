@@ -1,0 +1,15 @@
+.recorded-grant { max-width: 68rem; margin: auto; padding: 1.5rem clamp(1rem, 4vw, 3rem) 4rem; overflow-wrap: anywhere; }
+.recorded-grant header { display:flex; align-items:center; justify-content:space-between; gap:1rem; padding-bottom:1rem; border-bottom:1px solid var(--border); }
+.recorded-grant header img { width:9rem; max-width:100%; }
+.recorded-grant header span { color:var(--muted); font-weight:600; }
+.recorded-grant h1 { font-size:clamp(1.65rem,4vw,2.6rem); line-height:1.15; }
+.recorded-grant h2 { margin-top:1.8rem; }
+.recorded-grant .compare-verdict { margin:1.5rem 0; }
+.recorded-grant .compare-verdict h2,.recorded-answers h3 { margin-top:0; }
+.recorded-grant blockquote { margin:.5rem 0 1rem; padding-inline-start:1rem; border-inline-start:2px solid var(--border); }
+.recorded-grant details { margin-block:1rem; padding:1rem 0; border-bottom:1px solid var(--border); }
+.recorded-grant summary { cursor:pointer; font-weight:600; }
+.recorded-answers { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,22rem),1fr)); gap:1rem; }
+.recorded-answers section { min-width:0; padding:1.2rem; background:var(--surface); border-radius:12px; }
+.recorded-grant table { width:100%; border-collapse:collapse; font-variant-numeric:tabular-nums; }
+.recorded-grant th,.recorded-grant td { text-align:start; padding:.45rem; border-bottom:1px solid var(--border); }

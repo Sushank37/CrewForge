@@ -39,6 +39,9 @@ def test_release_serves_dashboard_and_anonymous_mcp(monkeypatch, tmp_path):
         connect = client.get("/connect")
         assert connect.status_code == 200
         assert connect.text == root.text
+        recording = client.get("/recordings/grant-2")
+        assert recording.status_code == 200
+        assert recording.text == root.text
         assert client.get("/assets/app.js").text == "void 0;"
         session = client.get("/api/guest/session")
         assert session.json()["available"] is False

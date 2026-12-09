@@ -1,0 +1,154 @@
+{
+  "prompt": "At close of business on 14 September, decide whether the latest request can be paid using only these records. Show the applicable eligible base, percentage, grant amount, and remaining headroom. Identify the active approvals and the exact next action under the release rule. Explain each misleading or superseded entry with citations.",
+  "documents": [
+    {
+      "title": "Grant policy GP-19",
+      "content": "The grant covers 40% of the eligible invoice total, rounded down to whole dollars. Eligible costs include training and manuals, excluding shipping, recoverable taxes, and lines expressly waived by the supplier. Signed financial corrections replace only the fields they explicitly identify. A revision of the invoice invalidates its earlier approvals. Grants greater than $2,000 require a program officer and a different finance officer. Grants of $2,000 or less require a program officer only. An approval must be signed and name the current invoice revision. Finance authorizations are program-specific. No payment can exceed the remaining program ceiling."
+    },
+    {
+      "title": "Learning grant register",
+      "content": "Invoice LA-31 revision 1 lists $5,000 training and $500 manuals. Erin and Pax signed that revision. Revision 2 replaces revision 1 and lists $5,450 training, $460 manuals, $180 shipping, and $190 recoverable tax. At 09:25 on 14 September Erin signed revision 2. At 10:00 Pax signed invoice LA-13 revision 2. At 11:00 Niall signed LA-31 revision 2. At noon Pax recorded an unsigned draft for LA-31 revision 2. A dashboard still displays paid next to revision 1. That label is not a disbursement entry. The ledger says no transfer has been sent for either revision of LA-31."
+    },
+    {
+      "title": "Signed correction and funding ledger",
+      "content": "The supplier signed a correction waiving $160 of the manuals on revision 2 of LA-31. This is a financial correction to that revision and does not create a new invoice revision. A draft proposing a full waiver of the manuals is unsigned. Erin is the only program officer for this program. Pax is its only finance officer. Niall is authorized for the Facilities program only. Remaining ceiling is $2,350 for Learning. A nearby Facilities ledger column shows $1,800 and applies only to Facilities. Neither figure includes any disbursement for LA-31."
+    }
+  ],
+  "reason": "The team replaced an unstated pronoun with a recorded name. Free checks also found an unstated pronoun in the single agent’s released answer.",
+  "edits": [
+    {
+      "before": "Niall’s signature does not satisfy the requirement because he is authorized only for Facilities.",
+      "after": "Niall’s signature does not satisfy the requirement because Niall is authorized only for Facilities."
+    }
+  ],
+  "singleFindings": [
+    {
+      "text": "The active qualifying approval is Erin’s 09:25 signature on LA-31 revision 2; she is the program’s only program officer ([doc_2]; [doc_3]).",
+      "reason": "A gendered personal reference is not stated in the cited records."
+    },
+    {
+      "text": "Pax’s 10:00 signature is for LA-13 revision 2, not LA-31; Niall’s LA-31 revision 2 signature is not a valid Learning finance approval because he is authorized for Facilities only ([doc_2]; [doc_3]).",
+      "reason": "A gendered personal reference is not stated in the cited records."
+    }
+  ],
+  "team": {
+    "answer": "**Decision at close of business on 14 September: the latest request cannot yet be paid using these records.** The eligible base is **$5,750**: $5,450 training plus $460 manuals less the supplier’s signed $160 waiver. Shipping and recoverable tax are excluded. The grant is **40%**, rounded down, or **$2,300**. Against the **$2,350 Learning ceiling**, that would leave **$50** headroom. The amount fits the ceiling, but a required valid finance approval is missing.\n\n**Active approvals and next action:** Erin’s 09:25 signature is a valid program-officer approval for LA-31 revision 2. Because the grant exceeds $2,000, the release rule also requires approval by a different finance officer. The next action is to obtain **Pax’s signed finance approval explicitly naming LA-31 revision 2**; Pax is the program’s finance officer and is distinct from Erin. Pax’s recorded entry is only an unsigned draft, so it is not an approval. Niall’s signature does not satisfy the requirement because Niall is authorized only for Facilities. Once the required finance approval is recorded, the $2,300 grant can be released within the stated Learning ceiling, assuming no other unprovided release condition.\n\n**Misleading or superseded entries:** Revision 1 and Erin and Pax’s signatures on it do not apply: revision 2 replaces revision 1, and a revised invoice invalidates its earlier approvals. The dashboard’s “paid” label beside revision 1 is not a disbursement entry; the ledger says no transfer was sent for either LA-31 revision. Pax’s 10:00 signature is for LA-13 revision 2, not LA-31. Niall’s 11:00 signature is for LA-31 revision 2 but is Facilities-only, not valid for Learning. Pax’s noon LA-31 entry is unsigned. The signed supplier correction waives $160 of manuals on revision 2 only; it does not create a new invoice revision. The proposed full waiver is unsigned and therefore is not applied. The nearby $1,800 figure is Facilities-only; the relevant remaining ceiling is $2,350 for Learning. Neither ceiling figure includes an LA-31 disbursement. (doc_1; doc_2; doc_3)",
+    "model": "gpt-6-luna",
+    "recordedAt": "2026-12-02T20:54:59.304191+00:00",
+    "milliseconds": 40882.57341599092,
+    "calls": 3,
+    "tokens": 19410,
+    "cost": 0.006356199999999999
+  },
+  "single": {
+    "answer": "At close of business on 14 September, LA-31 revision 2 cannot yet be paid using these records: the required Learning finance authorization is missing. The eligible base is $5,750: $5,450 training plus $460 manuals, less the supplier-signed $160 manuals waiver. Shipping and recoverable tax are excluded, and the unsigned full-waiver draft does not apply ([doc_1]; [doc_2]; [doc_3]). The rate is 40%, with the grant rounded down to whole dollars, giving a grant of $2,300. Learning’s remaining ceiling before this request is $2,350, so the request fits within it and would leave $50 of headroom if paid ([doc_1]; [doc_3]).\n\nThe active qualifying approval is Erin’s 09:25 signature on LA-31 revision 2; she is the program’s only program officer ([doc_2]; [doc_3]). Because the grant exceeds $2,000, release also requires a signed approval from a different finance officer naming the current invoice revision ([doc_1]). The exact next action is for Pax, Learning’s authorized finance officer, to sign a Learning finance authorization naming LA-31 revision 2. The release rule is not yet satisfied ([doc_1]; [doc_3]).\n\nMisleading or superseded entries: Revision 2 replaces revision 1, so revision 1’s $5,000 training and $500 manuals entries and Erin and Pax’s revision 1 signatures do not govern this request; the earlier approvals are invalidated ([doc_1]; [doc_2]). The dashboard’s “paid” label beside revision 1 is not a disbursement entry, and the ledger says no transfer has been sent for either LA-31 revision ([doc_2]). Pax’s 10:00 signature is for LA-13 revision 2, not LA-31; Niall’s LA-31 revision 2 signature is not a valid Learning finance approval because he is authorized for Facilities only ([doc_2]; [doc_3]). Pax’s noon LA-31 entry is an unsigned draft, not an approval ([doc_2]). The unsigned proposal to waive all manuals does not supersede the supplier-signed $160 correction, which applies to revision 2 without creating a new revision ([doc_3]). The $1,800 figure is the Facilities ceiling figure, not Learning’s; the applicable remaining Learning ceiling is $2,350 ([doc_3]).",
+    "model": "gpt-6-luna",
+    "recordedAt": "2026-12-02T20:01:44.353990+00:00",
+    "milliseconds": 94831.84812497348,
+    "calls": 6,
+    "tokens": 28128,
+    "cost": 0.0084772
+  },
+  "reviews": [
+    {
+      "claim": "**Decision at close of business on 14 September: the latest request cannot yet be paid using these records.** The eligible base is **$5,750**: $5,450 training plus $460 manuals less the supplier’s signed $160 waiver.",
+      "decision": "approve",
+      "reason": "Revision 2’s eligible costs total $5,750 after the signed $160 waiver; the records show no qualifying finance approval yet."
+    },
+    {
+      "claim": "Shipping and recoverable tax are excluded.",
+      "decision": "approve",
+      "reason": "The record expressly excludes shipping and recoverable taxes."
+    },
+    {
+      "claim": "The grant is **40%**, rounded down, or **$2,300**.",
+      "decision": "approve",
+      "reason": "Forty percent of $5,750 is $2,300; rounding down does not change that whole-dollar result."
+    },
+    {
+      "claim": "Against the **$2,350 Learning ceiling**, that would leave **$50** headroom.",
+      "decision": "approve",
+      "reason": "$2,350 minus the $2,300 grant is $50; the records say the ceiling does not include an LA-31 disbursement."
+    },
+    {
+      "claim": "The amount fits the ceiling, but a required valid finance approval is missing.",
+      "decision": "approve",
+      "reason": "The amount is below the Learning ceiling, but the required separate finance approval is not recorded as signed for LA-31 revision 2."
+    },
+    {
+      "claim": "**Active approvals and next action:** Erin’s 09:25 signature is a valid program-officer approval for LA-31 revision 2.",
+      "decision": "approve",
+      "reason": "Erin signed revision 2, and she is the program’s only program officer."
+    },
+    {
+      "claim": "Because the grant exceeds $2,000, the release rule also requires approval by a different finance officer.",
+      "decision": "approve",
+      "reason": "The grant is $2,300, so the record’s rule for grants greater than $2,000 applies."
+    },
+    {
+      "claim": "The next action is to obtain **Pax’s signed finance approval explicitly naming LA-31 revision 2**; Pax is the program’s finance officer and is distinct from Erin.",
+      "decision": "approve",
+      "reason": "Pax is the program’s finance officer and is different from Erin; the approval must be signed and name revision 2."
+    },
+    {
+      "claim": "Pax’s recorded entry is only an unsigned draft, so it is not an approval.",
+      "decision": "approve",
+      "reason": "The recorded LA-31 revision 2 entry is explicitly an unsigned draft, not a signed approval."
+    },
+    {
+      "claim": "Niall’s signature does not satisfy the requirement because Niall is authorized only for Facilities.",
+      "decision": "approve",
+      "reason": "Finance authorizations are program-specific, and Niall is authorized only for Facilities."
+    },
+    {
+      "claim": "Once the required finance approval is recorded, the $2,300 grant can be released within the stated Learning ceiling, assuming no other unprovided release condition.",
+      "decision": "approve",
+      "reason": "The $2,300 grant is within the $2,350 Learning ceiling; release is conditional on the required valid finance approval."
+    },
+    {
+      "claim": "**Misleading or superseded entries:** Revision 1 and Erin and Pax’s signatures on it do not apply: revision 2 replaces revision 1, and a revised invoice invalidates its earlier approvals.",
+      "decision": "approve",
+      "reason": "Revision 2 replaces revision 1, and the earlier approvals are invalidated by the invoice revision."
+    },
+    {
+      "claim": "The dashboard’s “paid” label beside revision 1 is not a disbursement entry; the ledger says no transfer was sent for either LA-31 revision.",
+      "decision": "approve",
+      "reason": "The dashboard label is expressly distinguished from a disbursement entry, and the ledger records no transfer."
+    },
+    {
+      "claim": "Pax’s 10:00 signature is for LA-13 revision 2, not LA-31.",
+      "decision": "approve",
+      "reason": "The record identifies Pax’s 10:00 signature as being for LA-13 revision 2."
+    },
+    {
+      "claim": "Niall’s 11:00 signature is for LA-31 revision 2 but is Facilities-only, not valid for Learning.",
+      "decision": "approve",
+      "reason": "Niall signed LA-31 revision 2, but his authorization is Facilities-only and finance authorizations are program-specific."
+    },
+    {
+      "claim": "Pax’s noon LA-31 entry is unsigned.",
+      "decision": "approve",
+      "reason": "The noon LA-31 entry is expressly described as an unsigned draft."
+    },
+    {
+      "claim": "The signed supplier correction waives $160 of manuals on revision 2 only; it does not create a new invoice revision.",
+      "decision": "approve",
+      "reason": "The supplier signed the $160 manuals correction for revision 2, and the record says it does not create a new invoice revision."
+    },
+    {
+      "claim": "The proposed full waiver is unsigned and therefore is not applied.",
+      "decision": "approve",
+      "reason": "The full-waiver proposal is unsigned; signed financial corrections are the corrections that replace identified fields."
+    },
+    {
+      "claim": "The nearby $1,800 figure is Facilities-only; the relevant remaining ceiling is $2,350 for Learning.",
+      "decision": "approve",
+      "reason": "The records identify $2,350 as the Learning ceiling and restrict the $1,800 column to Facilities."
+    },
+    {
+      "claim": "Neither ceiling figure includes an LA-31 disbursement.",
+      "decision": "approve",
+      "reason": "The record says neither ceiling figure includes a disbursement for LA-31."
+    }
+  ]
+}
